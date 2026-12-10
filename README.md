@@ -12,10 +12,14 @@ independent textbook linear model.
   clouds, wind and turbulence, runway lights and working PAPI. Keyboard, mouse-yoke or gamepad;
   chase, cockpit, tower and orbit cameras; a primary-flight-display overlay; graded touchdowns;
   and a CSV flight recorder.
+- **Let it fly itself:** a classical flight control system (yaw damper, attitude hold, HDG,
+  ALT, autothrottle, flight director) and a crosswind ILS autoland: press `Y` for a 3 nm final,
+  click **ILS APR**, and it flies the approach, flare, decrab, touchdown and rollout hands-off.
 - **Analyse it (Python):** trim, numerical linearisation, modal analysis and scripted
   manoeuvres, with a [replay page](web/replay.html) for the validated time histories.
-- **The same physics in both:** the browser flight model is a line-by-line port of the Python
-  model, and an automated check shows it reproduces the Python trajectories.
+- **The same physics in both:** the browser flight model and autopilot are line-by-line ports
+  of the Python code, and automated checks show they reproduce the Python trajectories, open
+  and closed loop.
 
 The aircraft is the North American Navion, a four-seat general-aviation aircraft, using the
 stability derivatives published in Nelson's *Flight Stability and Automatic Control*.
@@ -91,7 +95,8 @@ alpha = 0, elevator = 0.
 
 ## Verification and validation
 
-`validate.py` writes [`results/validation.md`](results/validation.md). **41 of 41 cases pass.**
+`validate.py` writes [`results/validation.md`](results/validation.md). **62 of 62 cases pass**
+(41 open-loop model cases, 21 closed-loop flight-control cases, section 4).
 
 **1. Rigid-body dynamics against exact solutions**
 
@@ -139,6 +144,20 @@ The 5 deg pulse (right) shows the first visible nonlinear departure, in the phug
 | Spiral (-E/D small-root approximation) | -0.00823 1/s | -0.00910 | 9.6% |
 | Dutch roll wn / zeta (2-DOF) | 2.385 rad/s / 0.203 | 2.167 / 0.233 | 10% / 13% |
 
+**4. Closed-loop flight control system** (see [Flight control system](#flight-control-system))
+
+| Case | Result |
+|---|---|
+| Dutch-roll damping, washout yaw damper on (linear lateral model + washout state) | 0.203 open loop -> **0.652** (requirement > 0.50); wn 2.39 -> 2.31 rad/s; all roots stable |
+| HDG +30 deg and ALT +50 m selected together at 53.381 m/s (nonlinear, RK4 1/240 s, 120 s) | altitude error 3.3e-4 m, heading error 4e-14 deg, airspeed error 3.5e-4 m/s; overshoot 0.23 m; inside 0.5 m / 0.2 deg from 26.2 s; no NaNs; surfaces still to 1.4e-3 deg over the last 30 s |
+| ALT +300 m with HDG +150 deg (both outer loops saturated for a long time) | max elevator 1.5 deg (stop 25), max pitch 4.4 deg, max bank 25.3 deg (limit 25), overshoot 0.12 m, error 6e-4 m at 180 s |
+| ILS from 3 nm final, 10 kt 90 deg crosswind, to main-wheel contact | **0.79 m** from the centreline (requirement < 3 m), sink **0.58 m/s = 114 ft/min** (requirement < 1.5 m/s), 1.08 deg crab left, 3.9 deg bank (wing low), localiser deviation below 0.04 m after 60 s, touchdown 156 m past the aiming point |
+
+These are requirement checks of a controller designed for this model, not evidence about a real
+Navion autopilot. Extra runs of the same autoland (not part of `validate.py`): calm air 0.57 m/s
+on the centreline; crosswind from the left 0.58 m/s, 0.79 m (mirror image); 15 kt 0.61 m/s,
+1.19 m, with 5.95 deg bank at touchdown, at the 6 deg flare bank limit.
+
 What this does **not** prove: the comparisons check the equations, the implementation and their
 consistency with the published derivatives. They are not a comparison with Navion flight-test
 data, and the simulator is only as accurate as the linear derivative model behind it.
@@ -157,7 +176,7 @@ Navion modes at sea level, 53.38 m/s (from the linearised nonlinear model):
 
 All modes are stable, and the spiral is very slowly convergent.
 
-Scenarios flown by `run_scenarios.py` (nonlinear; telemetry in `results/*.csv` and `web/data.js`):
+Scenarios flown by `run_scenarios.py` (nonlinear; telemetry in `results/*.csv` and `web/data.js`, all six viewable in the [replay page](web/replay.html)):
 
 | Scenario | Duration | Key results |
 |---|---|---|
@@ -165,8 +184,61 @@ Scenarios flown by `run_scenarios.py` (nonlinear; telemetry in `results/*.csv` a
 | Aileron pulse 5 deg, 1.5 s | 60 s | Bank to 21.6 deg, which then decays slowly (spiral mode); 35 m height loss |
 | Rudder doublet +/-5 deg | 20 s | Dutch-roll oscillation, bank within +/-7 deg |
 | Released from a 60 deg bank, controls fixed | 120 s | Nonlinear spiral-and-dive: the stable spiral rolls out from 60 to 14 deg bank, speed peaks at 76.9 m/s and height loss reaches 209 m |
+| Autopilot: HDG +30 deg, ALT +50 m, SPD hold (closed loop, RK4 1/240 s) | 120 s | Captures 30.000 deg and +50.00 m at 53.381 m/s; 0.23 m altitude overshoot |
+| ILS approach from 3 nm, 10 kt crosswind (closed loop) | 160 s | 8.2 deg crab on the localiser, flare from 12 m, decrab, main-wheel contact 0.80 m left of the centreline at 0.58 m/s |
 
 ![Scenarios](results/scenarios.png)
+
+## Flight control system
+
+[`sixdof/autopilot.py`](sixdof/autopilot.py) is the reference implementation;
+[`web/js/autopilot.js`](web/js/autopilot.js) is a line-by-line port. The plant code
+(`sixdof/model.py`, `web/js/physics.js`) is unchanged open loop: the autopilot only reads a
+sensor set (attitude, rates, airspeed, inertial velocity, position, main-wheel height) and
+writes elevator, aileron, rudder, throttle and brake. It is a cascaded inner/outer-loop design
+in the style of Nelson Ch. 8:
+
+| Loop | Law | Notes |
+|---|---|---|
+| Yaw damper (always on with the AP) | dr = 0.35 (r - r_washout), washout tau = 2 s | Washout passes steady turn rate, so it does not fight coordinated turns. Gain from the root locus of the linear lateral model |
+| Roll attitude (ROL) | da = -0.5 (phi_cmd - phi) + 0.05 p | phi_cmd within +/-25 deg, rate-limited to 5 deg/s |
+| Pitch attitude (PIT) | de = -(2.0 e_theta + I) + 0.6 q, dI/dt = 0.6 e_theta | theta_cmd within -10..+15 deg, rate-limited to 3 deg/s; integrator starts at -de, so engaging is bumpless |
+| HDG | phi_cmd = 1.5 wrap(psi_sel - psi) | |
+| ALT | hdot_cmd = 0.15 (h_sel - h), within +/-3 m/s; theta_cmd = I + 0.02 (hdot_cmd - hdot) | vertical-speed loop with integral |
+| SPD (autothrottle) | throttle = 0.08 (V_sel - V) + I, dI/dt = 0.02 (V_sel - V), 0..1 | uses the browser engine model, mirrored in `sixdof/engine.py` |
+| LOC | chi_cmd = course - 0.004 c (within 25 deg); phi_cmd = 1.5 wrap(chi_cmd - chi) | Tracks the **ground track**, not the heading, so the aircraft crabs into a crosswind with no steady centreline offset |
+| G/S | hdot_cmd = -V_g tan 3 deg + 0.25 (h_gs - h) | 3 deg path to the runway aiming point (300 m past the threshold), 70 kt |
+| FLARE (below 12 m main-wheel height) | hdot_cmd = -(h_w / tau_f + 0.4); tau_f set at flare entry for a continuous command; pitch feedforward of the commanded path-angle change, led by 1.5 s | Autothrottle holds speed to 2 m, then retards to idle. Rudder blends from the yaw damper to runway-heading alignment (decrab), dr = 8 (psi - course) + 3 r, between 9 m and 2 m; bank limited to 6 deg (wing low) |
+| ROLLOUT (main-gear weight on wheels) | nose lowered over 2 s, wings level, rudder/nose-wheel steering on cross-track and heading error, brakes ramp to 0.35 | Browser only: the Python model has no landing gear |
+
+Every PI loop uses conditional integration (no integration while its output is saturated in the
+direction the error pushes it). When the AP is re-engaged with the flight director already on,
+the integrators restart from the current attitude and controls, so there is no elevator step.
+
+Design notes. Feeding back vertical speed through pitch removes short-period damping, because
+hdot contains the fast w response. The linear closed-loop analysis put the limit at a feedback
+gain of about 0.1 rad per m/s, and the nonlinear runs agreed. The flare therefore uses a modest
+feedback gain plus feedforward. The first flare designs touched down at 1.0-1.9 m/s because
+retarding the throttle at 12 m bled speed (36 -> 31 m/s), so the pitch-up went into angle of
+attack, not path. Keeping the autothrottle on to 2 m fixed that. The flare law's 0.4 m/s target
+is lower than the 0.58 m/s achieved, because the vertical loop lags. Removing an 8 deg crab in
+the last seconds needs a brisk yaw; blending the decrab in from 9 m with yaw-rate damping keeps
+the peak body rates near 5 deg/s (7.8 deg/s with an earlier 6 m blend).
+
+**Using it in the simulator.** The panel's Autopilot section has `AP` (also key `Z`), `FD`
+(magenta flight-director bars), `HDG`, `ALT`, `SPD` and `ILS APR`. Targets start at the current
+heading, altitude and speed and can be typed in. `ILS APR` engages the AP and flies a synthetic
+ILS to the selected runway end. The HUD shows a flight-mode annunciator (throttle | lateral |
+vertical, for example `SPD 70KT | LOC | G/S`, then `IDLE | LOC | FLARE` and
+`IDLE | ROLLOUT | ROLLOUT`) and magenta bugs for the selected speed, altitude and heading.
+Moving the stick past 0.35 of its travel disconnects the AP (amber `AP DISENGAGED`; the FD
+stays on) and hands the last elevator position to the trim.
+
+Browser check (headless Edge, Innsbruck runway 08, `Y` then `ILS APR`, crosswind 10 kt from 90
+deg right): touchdown 117 ft/min, on the centreline (0.0 m), 198 m past the aiming point;
+rollout on the centreline (0.00 m); stopped 941 m along the 1995 m runway. With light
+turbulence: 100 ft/min, 0.1 m. With 15 kt and moderate turbulence: 137 ft/min, 0.1 m. These
+runs are a smoke test, not part of the automated checks.
 
 ## Interactive simulator
 
@@ -194,7 +266,7 @@ where the linear model stops being credible.
 ### Browser model vs Python model
 
 `node tests/js/check_model.mjs` writes [`results/js_port_check.md`](results/js_port_check.md).
-**43 of 43 checks pass.**
+**58 of 58 checks pass.**
 
 | Check | Result (largest difference) |
 |---|---|
@@ -202,6 +274,8 @@ where the linear model stops being credible.
 | All four Python scenarios replayed with RK4 at 5 ms, compared with the Python CSVs (DOP853, rtol 1e-9) | attitude 2.4e-6 deg, airspeed 4.0e-7 m/s, height 2.3e-6 m, position 5.9e-5 m |
 | All four scenarios again at the real-time step of 1/240 s | attitude 2.4e-6 deg, airspeed 4.0e-7 m/s, height 2.3e-6 m, position 5.9e-5 m |
 | Steady 15 m/s wind, 60 deg bank release, 60 s: motion relative to the air vs still air (Galilean invariance) | attitude 3.2e-11 deg, air-relative velocity 1.6e-11 m/s (before the alpha-dot wind correction: 1.65 deg and 0.79 m/s) |
+| Closed loop: autopilot HDG +30 deg / ALT +50 m with autothrottle, `autopilot.js` + `physics.js` vs `autopilot.py` + `model.py`, RK4 1/240 s, 120 s | attitude 4.6e-14 deg, airspeed 3.6e-14 m/s, height 1.1e-14 m, position 5.7e-13 m, surface commands 1.7e-14 deg |
+| Closed loop: crosswind ILS approach from 3 nm to main-wheel contact (LOC, G/S, flare, decrab, steady 10 kt crosswind) | 3210 samples; attitude 2.2e-11 deg, airspeed 1.4e-11 m/s, height 1.6e-11 m, position 1.6e-10 m, commands 5.3e-11 deg; JS touchdown 0.79 m, 0.58 m/s |
 | Parked on the gear: strut loads sum to the weight; nose-wheel load matches the moment balance at the settled pitch angle (0.73 deg) | 1.1e-9 N and 4.8e-7 N |
 | Engine model formulas | exact |
 
@@ -236,9 +310,16 @@ same vertex grids that are drawn, so the wheels touch what you see.
   aero model, not a stall- or high-alpha-capable model.
 - Body axes are taken as the reference stability axes, so derivatives are not re-resolved at
   large alpha.
-- Python model: thrust is constant (no throttle or speed dependence), with no wind or
-  turbulence. The browser simulator adds an engine, landing gear, wind and turbulence (see
+- Python model: thrust is constant in the open-loop cases; the closed-loop (autopilot) runs
+  use the assumed engine model. It accepts an optional steady wind, but has no turbulence and
+  no landing gear. The browser simulator adds an engine, landing gear, wind and turbulence (see
   above); those additions are assumptions and are not validated against Navion data.
+- Autopilot: gains are hand-tuned for this model near 53 m/s cruise and the 70 kt approach,
+  with perfect sensors and no actuator dynamics. The ILS is synthetic and geometric (no beam
+  noise, no angular beam widening), with a fixed 3 deg glideslope to every runway end. The
+  Python autoland check ends at main-wheel contact; flare-to-rollout with the gear is only
+  smoke-tested in the browser. At 15 kt crosswind the touchdown bank reaches the 6 deg flare
+  limit, so stronger crosswinds would need a different decrab strategy. The flight director and FMA are simplified, not a certified layout.
 - No engine or actuator dynamics; no propeller torque, P-factor or slipstream; no flaps; the
   gear has no effect on drag.
 - Flat, non-rotating Earth (fine for these short, low-speed flights).
@@ -259,15 +340,18 @@ sixdof/aircraft.py     Navion data (Nelson Table B.1), unit conversion
 sixdof/rigidbody.py    quaternion kinematics and 6-DOF equations
 sixdof/model.py        stability-derivative aerodynamics, alpha-dot handling
 sixdof/analysis.py     trim, linearisation, analytic linear model, modes, integration
+sixdof/autopilot.py    flight control system: yaw damper, attitude, HDG, ALT, SPD, ILS autoland
+sixdof/engine.py       engine/propeller thrust (as web/js/physics.js), closed-loop runs only
 sixdof/validation.py   verification cases
 run_scenarios.py       manoeuvres -> CSV, web/data.js, plots
 web/index.html         interactive 3D simulator (Three.js)
 web/js/physics.js      browser flight model (port of sixdof/ + engine, gear, wind)
+web/js/autopilot.js    browser flight control system (port of sixdof/autopilot.py)
 web/js/terrain.js      streamed elevation + imagery quadtree
 web/js/runway.js       runway geometry, markings, lights, PAPI, terrain flattening
 web/js/sky.js          sky, sun, clouds
 web/js/aircraft3d.js   Navion 3D model with moving control surfaces
-web/js/hud.js          primary flight display overlay
+web/js/hud.js          primary flight display overlay, FMA, flight director, target bugs
 web/js/controls.js     keyboard, mouse-yoke and gamepad input
 web/replay.html        replay viewer for the validated Python scenarios
 tests/js/check_model.mjs  browser model vs Python model

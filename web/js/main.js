@@ -9,6 +9,7 @@ import { SkySystem } from "./sky.js";
 import { buildNavion, animateNavion } from "./aircraft3d.js";
 import { Hud } from "./hud.js";
 import { PilotInput } from "./controls.js";
+import { Autopilot, measure as apMeasure, wrap } from "./autopilot.js";
 
 const D2R = Math.PI / 180, DT = 1 / 240, KT = 0.514444;
 const $ = id => document.getElementById(id);
@@ -39,7 +40,9 @@ const S = {
   cam: "chase", camModes: ["chase", "cockpit", "tower", "orbit"], look: [0, 0],
   wind: [0, 0, 0], gust: [0, 0, 0], turb: 0, contacts: [], airborneFor: 0, message: null, msgUntil: 0,
   rec: [], nextRecT: 0, td: null, lastV: 0, Vtrend: 0, showHud: true, diag: {}, nz: 1,
+  apOn: false, fdOn: false, apDiscAt: -1e9,
 };
+let ap = new Autopilot();
 
 // Ground height [m MSL] where it is known (runway core or a loaded terrain tile), else null.
 function knownGround(N, E) {
@@ -96,6 +99,7 @@ function resetOnApproach() {
 
 function afterReset(msg, sub) {
   input.stick = [0, 0]; input.pedal = 0;
+  ap = new Autopilot(); S.apOn = false; S.fdOn = false; S.apDiscAt = -1e9; apButtons();
   S.crashed = false; S.t = 0; S.acc = 0; S.rec = []; S.nextRecT = 0; S.td = null; S.airborneFor = Math.hypot(S.x[3], S.x[4], S.x[5]) > 20 ? 10 : 0; S.contacts = [];
   S.lastV = Math.hypot(S.x[3], S.x[4], S.x[5]);
   flash(msg, sub, 6, "rgba(20,60,110,0.85)");
@@ -132,6 +136,88 @@ $("btnHelp").onclick = () => $("help").classList.toggle("open");
 $("help").onclick = () => $("help").classList.remove("open");
 $("btnCsv").onclick = downloadCsv;
 $("panelToggle").onclick = () => $("panel").classList.toggle("collapsed");
+
+// ------------------------------------------------------------------ autopilot / flight director
+// The control laws are in autopilot.js (port of sixdof/autopilot.py). They run inside the fixed
+// 1/240 s physics step; with only the flight director on, they compute cues but move nothing.
+const apM = () => apMeasure(S.x, env.wind, apGround(S.x[0], S.x[1]));
+// Height reference for the flare: the runway surface where the aircraft is over the runway strip,
+// otherwise the selected runway's aiming-point elevation (or the terrain/runway fallback).
+function apGround(N, E) {
+  const core = S.runway.core(N, E);
+  if (core !== null) return core;
+  return ap.rwy ? ap.rwy.h : displayGround(N, E);
+}
+const airborne = () => S.airborneFor > 1 && !S.crashed;
+function apStart() {               // initialise guidance with the current condition held
+  const c = controls(), m = apM();
+  ap.engage(m, c.de, input.throttle); ap.on = false;
+  ap.psi_sel = Math.round(m.psi / D2R) * D2R;              // targets default to the current values
+  ap.h_sel = Math.round(m.h / 0.3048 / 10) * 10 * 0.3048;
+  ap.V_sel = Math.round(m.V / KT) * KT;
+}
+function apEngage() {
+  if (!airborne()) { flash("AP: airborne only", "Engage the autopilot in flight", 2.5, "rgba(170,90,10,0.9)"); return false; }
+  if (S.fdOn) ap.sync(apM(), controls().de, input.throttle); else apStart();
+  S.apOn = true; ap.on = true; S.apDiscAt = -1e9;
+  return true;
+}
+function apDisengage(override) {
+  if (!S.apOn) return;
+  S.apOn = false; ap.on = false;
+  input.trim = Math.max(-10 * D2R, Math.min(10 * D2R, ap.out.de));   // trim takes over: no elevator jump
+  if (override) S.apDiscAt = performance.now();
+  else flash("AP off", "", 1.5, "rgba(20,60,110,0.85)");
+}
+function apGuidance() { if (!S.apOn && !S.fdOn) { apStart(); S.fdOn = true; } }
+const rwyCourse = () => (S.end === 0 ? S.runway.hdg : S.runway.hdg + Math.PI);
+function apButtons() {
+  const on = (id, v, arm) => { $(id).classList.toggle("on", !!v); $(id).classList.toggle("arm", !!arm && !v); };
+  const g = S.apOn || S.fdOn;
+  on("apAP", S.apOn); on("apFD", S.fdOn);
+  on("apHDG", g && ap.lat === "HDG"); on("apALT", g && ap.vert === "ALT"); on("apSPD", g && ap.thr === "SPD");
+  on("apAPR", g && ap.rwy && ["LOC", "ROLLOUT"].includes(ap.lat));
+}
+function apSelFields() {
+  const hdg = ((Math.round(ap.psi_sel / D2R) % 360) + 360) % 360;
+  if (document.activeElement !== $("selHdg")) $("selHdg").value = hdg;
+  if (document.activeElement !== $("selAlt")) $("selAlt").value = Math.round(ap.h_sel / 0.3048 / 10) * 10;
+  if (document.activeElement !== $("selSpd")) $("selSpd").value = Math.round(ap.V_sel / KT);
+}
+$("apAP").onclick = () => { S.apOn ? apDisengage(false) : apEngage(); apButtons(); };
+$("apFD").onclick = () => { if (S.fdOn) S.fdOn = false; else { if (!S.apOn) apStart(); S.fdOn = true; } apButtons(); };
+$("apHDG").onclick = () => {
+  if ((S.apOn || S.fdOn) && ap.lat === "HDG") ap.setRol(0);
+  else { apGuidance(); const m = apM(); ap.setHdg(Math.round(m.psi / D2R) * D2R); }
+  apSelFields(); apButtons();
+};
+$("apALT").onclick = () => {
+  const m = apM();
+  if ((S.apOn || S.fdOn) && ap.vert === "ALT") ap.setPit(m);
+  else { apGuidance(); ap.setAlt(m, Math.round(m.h / 0.3048 / 10) * 10 * 0.3048); }
+  apSelFields(); apButtons();
+};
+$("apSPD").onclick = () => {
+  if ((S.apOn || S.fdOn) && ap.thr === "SPD") ap.setMan();
+  else { apGuidance(); ap.setSpd(Math.round(apM().V / KT) * KT); }
+  apSelFields(); apButtons();
+};
+$("apAPR").onclick = () => {
+  const m = apM(), aim = S.runway.aimPoint(S.end), crs = rwyCourse();
+  const dN = m.N - aim.N, dE = m.E - aim.E, along = dN * Math.cos(crs) + dE * Math.sin(crs), cross = -dN * Math.sin(crs) + dE * Math.cos(crs);
+  const id = S.end === 0 ? S.ap.le.id : S.ap.he.id;
+  if (!airborne() || along > -500 || along < -25000 || Math.abs(cross) > 2500 || Math.abs(wrap(m.psi - crs)) > 90 * D2R) {
+    flash("ILS APR not available", `Fly towards runway ${id} within 25 km and 2.5 km of the extended centreline (Y puts you on a 3 nm final)`, 4, "rgba(170,90,10,0.9)");
+    return;
+  }
+  if (!S.apOn && !apEngage()) return;
+  S.fdOn = true;
+  ap.setApr(m, { N: aim.N, E: aim.E, h: aim.h, course: crs }, 70 * KT);
+  ap.psi_sel = crs; apSelFields(); apButtons();
+};
+$("selHdg").onchange = e => { if (S.apOn || S.fdOn) { ap.setHdg(((+e.target.value % 360) + 360) % 360 * D2R); apButtons(); } };
+$("selAlt").onchange = e => { if (S.apOn || S.fdOn) { ap.setAlt(apM(), +e.target.value * 0.3048); apButtons(); } };
+$("selSpd").onchange = e => { if (S.apOn || S.fdOn) { ap.setSpd(Math.max(55, Math.min(140, +e.target.value)) * KT); apButtons(); } };
 
 function setCam(m) {
   S.cam = m; orbit.enabled = m === "orbit"; S.look = [0, 0];
@@ -173,6 +259,14 @@ function step(c) {
   const shear = Math.min(1, Math.max(0.35, Math.log(Math.max(agl, 0.5) / 0.05) / Math.log(300 / 0.05)));  // log wind profile
   env.wind = [S.wind[0] * shear + S.gust[0], S.wind[1] * shear + S.gust[1], S.gust[2]];
   env.gearUp = S.gearUp;
+  if (S.apOn || S.fdOn) {
+    const wow = S.contacts.some(k => k.name !== "nose");
+    const cmd = ap.update(apM(), DT, wow);
+    if (S.apOn) {
+      c.de = cmd.de; c.da = cmd.da; c.dr = cmd.dr; c.brake = Math.max(input.brake, cmd.brake);
+      if (ap.thr !== "MAN") input.throttle = cmd.throttle;
+    }
+  }
   const V = airspeed();
   c.thrust = thrust(input.throttle, V, isa(-S.x[2]).rho);
   if (S.t >= S.nextRecT - 1e-9) { record(c); S.nextRecT += 0.05; }   // 20 Hz in simulation time
@@ -294,8 +388,12 @@ function frame(now) {
     if (ev === "gear" && -S.x[2] - groundHeight(S.x[0], S.x[1]) > 3) { S.gearUp = !S.gearUp; flash(S.gearUp ? "Gear up" : "Gear down", "", 2, "rgba(20,60,110,0.85)"); }
     if (ev === "help") $("help").classList.toggle("open");
     if (ev === "hud") S.showHud = !S.showHud;
+    if (ev === "autopilot") { S.apOn ? apDisengage(false) : apEngage(); apButtons(); }
     if (ev === "mouse") flash(input.mouseYoke ? "Mouse yoke ON" : "Mouse yoke off", input.mouseYoke ? "Stick follows the mouse pointer from the screen centre" : "", 2.5, "rgba(20,60,110,0.85)");
   }
+  // pilot override: stick moved beyond 0.35 disconnects the AP (flight director stays on)
+  if (S.apOn && (Math.abs(input.stick[0]) > 0.35 || Math.abs(input.stick[1]) > 0.35)) { apDisengage(true); apButtons(); }
+  if (S.crashed && S.apOn) { S.apOn = false; ap.on = false; apButtons(); }
   const c = controls();
   if (!S.paused && !S.crashed) {
     S.acc += dtReal;
@@ -303,6 +401,12 @@ function frame(now) {
     while (S.acc >= DT && n < 40 && !S.crashed) { step(c); S.acc -= DT; n++; }   // stop at a crash
     if (!S.x.every(Number.isFinite)) crash("Numerical failure");
   }
+  // autoland complete: stopped on the runway in rollout
+  if (S.apOn && ap.lat === "ROLLOUT" && airspeed() < 2 && Math.hypot(S.x[3], S.x[4]) < 0.5) {
+    apDisengage(false); S.fdOn = false; apButtons();
+    flash("Autoland complete", "Stopped on the runway. Autopilot off", 5, "rgba(20,110,60,0.88)");
+  }
+  if (S.apOn || S.fdOn) apSelFields();
   // telemetry and derived values
   const a = aero(S.x, { ...c, thrust: thrust(input.throttle, airspeed(), isa(-S.x[2]).rho) }, 0, env);
   const [phi, theta, psi] = eulerFromQuat(S.x);
@@ -344,12 +448,18 @@ function frame(now) {
   // HUD
   const msg = S.message && performance.now() < S.msgUntil ? S.message : null;
   const linLimit = a.diag.alpha > 12 * D2R && !gnd.contacts.length;
+  const apG = S.apOn || S.fdOn, MAG = "#e06cff";
   const Vlim = Math.sqrt(2 * NAVION.W / (a.diag.rho * NAVION.S * (NAVION.CL0 + NAVION.CLa * 12 * D2R)));
   hud.draw({
     show: S.showHud, phi, theta, psi, V: a.diag.V, Vtrend: S.Vtrend, hMSL: -S.x[2], agl: kg === null ? NaN : -S.x[2] - kg,
     vs: -vN[2], fpa: a.diag.V > 5 ? Math.atan2(-vN[2], Math.hypot(vN[0], vN[1])) : NaN,
     alpha: a.diag.V > 10 ? a.diag.alpha : NaN, beta: a.diag.V > 10 ? a.diag.beta : NaN, nz, throttle: input.throttle, trim: input.trim, brake: input.brake, gearUp: S.gearUp,
-    stick: input.stick, pedal: input.pedal, speedBugs: [[Vlim / KT, "#ffb000"]],
+    stick: input.stick, pedal: input.pedal, speedBugs: [[Vlim / KT, "#ffb000"], ...(apG && ap.thr === "SPD" ? [[ap.V_sel / KT, MAG]] : [])],
+    altBugs: apG && ap.vert === "ALT" ? [[ap.h_sel / 0.3048, MAG]] : null,
+    hdgBug: apG && (ap.lat === "HDG" || ap.lat === "LOC") ? (ap.lat === "LOC" ? ap.rwy.course : ap.psi_sel) : null,
+    fma: apG ? { modes: ap.fma(), ap: S.apOn, fd: S.fdOn } : null,
+    fd: apG && (S.fdOn || S.apOn) && ap.lat !== "ROLLOUT" ? { phi: ap.phi_cmd, theta: ap.vert === "PIT" ? ap.th_hold : ap.th_cmd } : null,
+    apDisc: performance.now() - S.apDiscAt < 4000 ? (performance.now() - S.apDiscAt) % 500 < 330 : false,
     message: msg ? msg.msg : (S.paused ? "PAUSED" : null), submessage: msg ? msg.sub : (S.paused ? "Press P to continue" : null),
     messageColor: msg ? msg.color : "rgba(20,60,110,0.85)",
     warning: linLimit ? "α above 12°: outside the linear aero model's validity" : null,
@@ -362,4 +472,4 @@ if (innerWidth < 900) $("panel").classList.add("collapsed");   // keep the view 
 setAirport(0);
 setCam("chase");
 requestAnimationFrame(frame);
-window.__sim = S; window.__input = input; window.__euler = () => eulerFromQuat(S.x);   // for automated checks
+window.__sim = S; window.__input = input; window.__euler = () => eulerFromQuat(S.x); window.__ap = () => ap;   // for automated checks

@@ -43,6 +43,27 @@
 | Dutch roll wn: exact vs 2-DOF approximation | 2.38545 | 2.16726 | 1.01e-01 (rel) | 1.2e-01 | PASS | Nelson Sec. 4.4 / 5.6 approximate formulas |
 | Dutch roll zeta: exact vs 2-DOF approximation | 0.202913 | 0.232816 | 1.28e-01 (rel) | 2.0e-01 | PASS | Nelson Sec. 4.4 / 5.6 approximate formulas - 2-DOF Dutch-roll damping is a rough estimate |
 | Data consistency: W/(qS) at M 0.158 vs tabulated CL = 0.41 | 0.40415 | 0.41 | 1.43e-02 (rel) | 2.0e-02 | PASS | Nelson Table B.1 / Fig. B.1 - informational: the simulator trims at the speed where CL = 0.41 exactly |
+| Open-loop Dutch-roll damping ratio (reference) | 0.202913 | 0.203 | 8.71e-05 (abs) | 1.0e-02 | PASS | Nelson Table B.1 Navion: 0.203 |
+| Yaw damper on (K_r = 0.35): Dutch-roll damping ratio > 0.50 | 0.652482 | 0.202913 | 6.52e-01 (min) | 5.0e-01 | PASS | Washout yaw damper dr = K_r (r - r_wo), tau = 2 s (Nelson Ch. 8; Stevens & Lewis Ch. 4) - wn 2.39 -> 2.31 rad/s |
+| Yaw damper on: all lateral closed-loop roots stable (max real part) | -0.00899981 | 0 | -9.00e-03 (max) | 0.0e+00 | PASS | Washout yaw damper dr = K_r (r - r_wo), tau = 2 s (Nelson Ch. 8; Stevens & Lewis Ch. 4) - the spiral root is the least stable |
+| HDG +30 deg / ALT +50 m: altitude error at 120 s [m] | 0.000327778 | 0 | 3.28e-04 (max) | 5.0e-01 | PASS | Closed loop, nonlinear 6-DOF + engine model, RK4 1/240 s |
+| HDG +30 deg / ALT +50 m: heading error at 120 s [deg] | 3.55271e-14 | 0 | 3.55e-14 (max) | 2.0e-01 | PASS | Closed loop, nonlinear 6-DOF + engine model, RK4 1/240 s |
+| HDG +30 deg / ALT +50 m: airspeed error at 120 s [m/s] | 0.000351005 | 0 | 3.51e-04 (max) | 1.0e-01 | PASS | Closed loop, nonlinear 6-DOF + engine model, RK4 1/240 s |
+| HDG +30 deg / ALT +50 m: altitude overshoot [m] | 0.225643 | 0 | 2.26e-01 (max) | 1.0e+00 | PASS | Closed loop, nonlinear 6-DOF + engine model, RK4 1/240 s |
+| HDG +30 deg / ALT +50 m: settled (0.5 m, 0.2 deg) by [s] | 26.2 | 0 | 2.62e+01 (max) | 6.0e+01 | PASS | Closed loop, nonlinear 6-DOF + engine model, RK4 1/240 s |
+| HDG +30 deg / ALT +50 m: non-finite commands (count) | 0 | 0 | 0.00e+00 (abs) | 0.0e+00 | PASS | Closed loop, nonlinear 6-DOF + engine model, RK4 1/240 s |
+| HDG +30 deg / ALT +50 m: surface activity in last 30 s, max |de|,|da|,|dr| change [deg] | 0.00144175 | 0 | 1.44e-03 (max) | 1.0e-01 | PASS | Closed loop, nonlinear 6-DOF + engine model, RK4 1/240 s - no residual oscillation |
+| ALT +300 m with HDG +150 deg: max |elevator| [deg] (stop 25) | 1.54437 | 0 | 1.54e+00 (max) | 2.0e+01 | PASS | Large simultaneous ALT/HDG step: saturated outer loops, conditional integration |
+| ALT +300 m with HDG +150 deg: max pitch [deg] (command limit 15) | 4.44758 | 0 | 4.45e+00 (max) | 1.5e+01 | PASS | Large simultaneous ALT/HDG step: saturated outer loops, conditional integration |
+| ALT +300 m with HDG +150 deg: max bank [deg] (command limit 25) | 25.2645 | 0 | 2.53e+01 (max) | 2.6e+01 | PASS | Large simultaneous ALT/HDG step: saturated outer loops, conditional integration |
+| ALT +300 m with HDG +150 deg: altitude overshoot [m] | 0.115158 | 0 | 1.15e-01 (max) | 2.0e+00 | PASS | Large simultaneous ALT/HDG step: saturated outer loops, conditional integration |
+| ALT +300 m with HDG +150 deg: altitude error at 180 s [m] | 0.00063589 | 0 | 6.36e-04 (max) | 5.0e-01 | PASS | Large simultaneous ALT/HDG step: saturated outer loops, conditional integration |
+| ILS 10 kt crosswind: centreline offset at touchdown [m] | 0.79101 | 0 | 7.91e-01 (max) | 3.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s |
+| ILS 10 kt crosswind: sink rate at touchdown [m/s] | 0.581227 | 0 | 5.81e-01 (max) | 1.5e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - 114 ft/min |
+| ILS 10 kt crosswind: crab angle left at touchdown [deg] | 1.08368 | 0 | 1.08e+00 (max) | 3.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - decrab by rudder in the flare |
+| ILS 10 kt crosswind: bank at touchdown [deg] | 3.88896 | 0 | 3.89e+00 (max) | 6.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s |
+| ILS 10 kt crosswind: max localiser deviation after 60 s [m] | 0.0369561 | 0 | 3.70e-02 (max) | 1.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s |
+| ILS 10 kt crosswind: touchdown beyond aiming point [m] | 156.152 | 0 | 1.56e+02 (max) | 3.0e+02 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - aiming point 0 m; positive = past it |
 
 ## Navion modes at sea level, V = 53.381 m/s (trim CL = 0.41, thrust 1491.8 N)
 
@@ -60,4 +81,4 @@
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | -0.044807 | 0.035846 | -0.10993 | 0 | -0.36742 | -2.0118 | -1.4791 | 0 | -0.16305 | -0.016938 | -2.0655 | -0.25271 | -0.29633 | 0.084409 | -8.3572 | 2.181 | -0.34796 | -0.75643 |
 
-**41 of 41 cases passed.**
+**62 of 62 cases passed.**

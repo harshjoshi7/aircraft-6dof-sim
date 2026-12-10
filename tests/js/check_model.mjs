@@ -106,6 +106,91 @@ for (const [dt, label] of [[0.005, "dt 5 ms"], [1 / 240, "dt 1/240 s (real-time 
   check("Steady 15 m/s wind, 60 deg bank release, 60 s: air-relative velocity vs still air", eVa, 0, 1e-6, "m/s", "Galilean invariance");
 }
 
+// 2c. closed-loop parity: the autopilot heading + altitude capture flown with web/js/autopilot.js
+// and the browser physics, against sixdof/autopilot.py (results/autopilot_hdg_alt.csv, written by
+// run_scenarios.py). Same structure in both: measure, AP update, engine thrust, RK4 at 1/240 s.
+{
+  const AP = await import("../../web/js/autopilot.js");
+  const dt = 1 / 240, n = Math.round(120 / dt);
+  let x = tr.x.slice();
+  const ap = new AP.Autopilot();
+  ap.engage(AP.measure(x), tr.ctrl.de, tr.thrust / thrust(1, V, isa(0).rho));
+  const js = [];
+  for (let i = 0; i <= n; i++) {
+    const m = AP.measure(x);
+    if (i === 240) { ap.setHdg(m.psi + 30 * D2R); ap.setAlt(m, m.h + 50); ap.setSpd(V); }
+    const cmd = ap.update(m, dt, false);
+    const c = { de: cmd.de, da: cmd.da, dr: cmd.dr, thrust: thrust(cmd.throttle, m.V, isa(-x[2]).rho) };
+    if (i % 12 === 0) js.push({ x: x.slice(), c });
+    if (i === n) break;
+    x = rk4(x, c, null, dt);
+  }
+  const py = readCsv("results/autopilot_hdg_alt.csv");
+  let eAng = 0, eV = 0, eh = 0, eP = 0, eC = 0;
+  for (let i = 0; i < py.length && i < js.length; i++) {
+    const { x: xs, c } = js[i], r = py[i];
+    const [phi, th, psi] = eulerFromQuat(xs);
+    eAng = Math.max(eAng, Math.abs(phi / D2R - r.phi), Math.abs(th / D2R - r.theta), Math.abs(psi / D2R - r.psi));
+    eV = Math.max(eV, Math.abs(aero(xs, c, 0, null).diag.V - r.V));
+    eh = Math.max(eh, Math.abs(-xs[2] - r.h));
+    eP = Math.max(eP, Math.hypot(xs[0] - r.N, xs[1] - r.E));
+    eC = Math.max(eC, Math.abs(c.de / D2R - r.de), Math.abs(c.da / D2R - r.da), Math.abs(c.dr / D2R - r.dr));
+  }
+  check("Autopilot HDG +30 / ALT +50 (closed loop, 1/240 s): samples compared", Math.min(py.length, js.length), 2401, 0, "", "120 s at 20 Hz");
+  check("Autopilot HDG/ALT: max attitude error", eAng, 0, 1e-6, "deg", "web/js/autopilot.js vs sixdof/autopilot.py");
+  check("Autopilot HDG/ALT: max airspeed error", eV, 0, 1e-7, "m/s");
+  check("Autopilot HDG/ALT: max height error", eh, 0, 1e-6, "m");
+  check("Autopilot HDG/ALT: max horizontal position error", eP, 0, 1e-5, "m");
+  check("Autopilot HDG/ALT: max surface command error", eC, 0, 1e-6, "deg", "de, da, dr");
+}
+
+// 2d. closed-loop parity on the crosswind ILS approach (LOC/GS, flare, decrab, autothrottle,
+// steady 10 kt crosswind), to main-wheel contact; results/ils_crosswind_autoland.csv.
+{
+  const AP = await import("../../web/js/autopilot.js");
+  const dt = 1 / 240, rho = isa(0).rho, Vapp = 70 * 0.514444, wind = [0, -10 * 0.514444, 0];
+  const d0 = 3 * 1852, tra = trimLevel(Vapp, 0);   // sea-level density, as the Python run
+  let x = tra.x.slice(); x[0] = -d0; x[2] = -d0 * Math.tan(AP.GS_ANGLE);
+  const C = dcmOf(x);
+  for (let i = 0; i < 3; i++) x[3 + i] += C[3 * i] * wind[0] + C[3 * i + 1] * wind[1] + C[3 * i + 2] * wind[2];
+  const env = { rho, wind };
+  const ap = new AP.Autopilot();
+  const m0 = AP.measure(x, wind, 0);
+  ap.engage(m0, tra.ctrl.de, tra.thrust / thrust(1, Vapp, rho));
+  ap.setApr(m0, { N: 0, E: 0, h: 0, course: 0 }, Vapp);
+  const js = [];
+  let td = null;
+  for (let i = 0; i <= Math.round(200 / dt); i++) {
+    const m = AP.measure(x, wind, 0);
+    const cmd = ap.update(m, dt, false);
+    const c = { de: cmd.de, da: cmd.da, dr: cmd.dr, thrust: thrust(cmd.throttle, m.V, rho) };
+    if (i % 12 === 0) js.push({ x: x.slice(), c });
+    if (m.hw <= 0) { td = { t: i * dt, m }; break; }
+    x = rk4(x, c, env, dt);
+  }
+  const py = readCsv("results/ils_crosswind_autoland.csv");
+  let eAng = 0, eV = 0, eh = 0, eP = 0, eC = 0;
+  const h0 = -js[0].x[2];
+  for (let i = 0; i < py.length && i < js.length; i++) {
+    const { x: xs, c } = js[i], r = py[i];
+    const [phi, th, psi] = eulerFromQuat(xs);
+    eAng = Math.max(eAng, Math.abs(phi / D2R - r.phi), Math.abs(th / D2R - r.theta), Math.abs(psi / D2R - r.psi));
+    eV = Math.max(eV, Math.abs(aero(xs, c, 0, env).diag.V - r.V));
+    eh = Math.max(eh, Math.abs(-xs[2] - h0 - r.h));
+    eP = Math.max(eP, Math.hypot(xs[0] - r.N, xs[1] - r.E));
+    eC = Math.max(eC, Math.abs(c.de / D2R - r.de), Math.abs(c.da / D2R - r.da), Math.abs(c.dr / D2R - r.dr));
+  }
+  check("ILS crosswind autoland (closed loop, 1/240 s): samples compared", Math.min(py.length, js.length), py.length, 0, "", "3 nm final to main-wheel contact, 20 Hz");
+  check("ILS autoland: samples in JS run equal Python", js.length, py.length, 0);
+  check("ILS autoland: max attitude error", eAng, 0, 1e-6, "deg", "web/js/autopilot.js vs sixdof/autopilot.py");
+  check("ILS autoland: max airspeed error", eV, 0, 1e-7, "m/s");
+  check("ILS autoland: max height error", eh, 0, 1e-6, "m");
+  check("ILS autoland: max horizontal position error", eP, 0, 1e-5, "m");
+  check("ILS autoland: max surface command error", eC, 0, 1e-6, "deg", "de, da, dr");
+  check("ILS autoland (JS): centreline offset at touchdown", Math.abs(td.m.E), 0, 3, "m", "requirement < 3 m");
+  check("ILS autoland (JS): sink rate at touchdown", -td.m.hdot, 0, 1.5, "m/s", "requirement < 1.5 m/s");
+}
+
 // 3. landing gear statics: parked on level ground, engine off -> strut loads balance the weight
 {
   const env = { ground: () => 0, rho: isa(0).rho };

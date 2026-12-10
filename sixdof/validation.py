@@ -14,12 +14,20 @@ from .analysis import (trim_level, linearise, split_long_lat, analytic_matrices,
 
 
 def _case(name, computed, reference, tol, source, kind="rel", note=""):
+    """kind rel / abs: |computed - reference| (relative or absolute) within tol.
+    kind max / min: requirement bound; passes when computed <= tol (max) or >= tol (min);
+    reference then holds the open-loop or comparison value, for information."""
     if kind == "rel":
         err = abs(computed - reference) / abs(reference)
-    else:
+        ok = err <= tol
+    elif kind == "abs":
         err = abs(computed - reference)
+        ok = err <= tol
+    else:
+        err = computed
+        ok = computed <= tol if kind == "max" else computed >= tol
     return dict(name=name, computed=float(computed), reference=float(reference), err=float(err),
-                kind=kind, tol=tol, passed=bool(err <= tol), source=source, note=note)
+                kind=kind, tol=tol, passed=bool(ok), source=source, note=note)
 
 
 def reference_condition(ac=NAVION):
@@ -278,10 +286,158 @@ def data_consistency():
                   note="informational: the simulator trims at the speed where CL = 0.41 exactly")]
 
 
+# ------------------------------------------------------------- closed-loop (autopilot) checks
+def yaw_damper_dutch_roll():
+    """Dutch-roll damping with the washout yaw damper, from the lateral Jacobian of the
+    nonlinear model (rudder column by central difference) augmented with the washout state."""
+    from . import autopilot as ap
+    from .analysis import f9
+    rho, V = reference_condition()
+    model = AircraftModel(NAVION, rho)
+    x, c, _ = trim_level(model, V)
+    A9, z0 = linearise(model, x, c)
+    cp, cm = dict(c), dict(c)
+    cp["dr"] += 1e-6
+    cm["dr"] -= 1e-6
+    lat = [1, 3, 5, 6]
+    Bdr = ((f9(model, z0, x, cp) - f9(model, z0, x, cm)) / 2e-6)[lat]
+    _, Alat = split_long_lat(A9)
+    Kr, tau = ap.GAINS["K_r"], ap.GAINS["tau_wo"]
+    Acl = np.zeros((5, 5))                          # [v, p, r, phi, x_wo], dr = Kr (r - x_wo)
+    Acl[:4, :4] = Alat
+    Acl[:4, 2] += Bdr * Kr
+    Acl[:4, 4] -= Bdr * Kr
+    Acl[4, 2], Acl[4, 4] = 1 / tau, -1 / tau
+    def dr_zeta(Am):
+        ev = np.linalg.eigvals(Am)
+        e = max(ev[ev.imag > 0.3], key=lambda z: z.imag)
+        return -e.real / abs(e), abs(e)
+    z0_, wn0 = dr_zeta(Alat)
+    z1, wn1 = dr_zeta(Acl)
+    s = "Washout yaw damper dr = K_r (r - r_wo), tau = 2 s (Nelson Ch. 8; Stevens & Lewis Ch. 4)"
+    return [_case("Open-loop Dutch-roll damping ratio (reference)", z0_, 0.203, 0.01, "Nelson Table B.1 Navion: 0.203", "abs"),
+            _case(f"Yaw damper on (K_r = {Kr}): Dutch-roll damping ratio > 0.50", z1, z0_, 0.50, s, "min",
+                  note=f"wn {wn0:.2f} -> {wn1:.2f} rad/s"),
+            _case("Yaw damper on: all lateral closed-loop roots stable (max real part)",
+                  float(np.max(np.linalg.eigvals(Acl).real)), 0.0, 0.0, s, "max",
+                  note="the spiral root is the least stable")]
+
+
+def hdg_alt_capture_run(t_end=120.0):
+    """Autopilot engaged in trim at 53.381 m/s; at t = 1 s HDG +30 deg, ALT +50 m and SPD
+    (hold trim speed) are selected together. Fixed-step RK4 at 1/240 s, ISA density.
+    Returns (rows, model, V)."""
+    from . import autopilot as ap
+    from .engine import thrust
+    rho, V = reference_condition()
+    model = AircraftModel(NAVION)
+    x, c, info = trim_level(model, V)
+    a = ap.Autopilot()
+    m0 = ap.measure(x)
+    a.engage(m0, c["de"], info["thrust"] / thrust(1.0, V, model.rho(0.0)))
+    events = {240: lambda a_, m: (a_.set_hdg(m["psi"] + 30 * ap.D2R), a_.set_alt(m, m["h"] + 50.0), a_.set_spd(V))}
+    rows, _, _ = ap.fly(model, x, a, t_end, events=events)
+    return rows, model, V
+
+
+def hdg_alt_capture():
+    from . import autopilot as ap
+    rows, model, V = hdg_alt_capture_run()
+    D = 180 / np.pi
+    h = np.array([r["m"]["h"] for r in rows])
+    psi = np.array([r["m"]["psi"] for r in rows]) * D
+    t = np.array([r["t"] for r in rows])
+    cmd = np.array([[r["cmd"][k] for k in ("de", "da", "dr", "throttle")] for r in rows])
+    last = t >= t[-1] - 30.0
+    eh, epsi = abs(h[-1] - 50.0), abs(psi[-1] - 30.0)
+    t_set = t[np.where((np.abs(h - 50) > 0.5) | (np.abs(psi - 30) > 0.2))[0][-1] + 1]
+    s = "Closed loop, nonlinear 6-DOF + engine model, RK4 1/240 s"
+    return [_case("HDG +30 deg / ALT +50 m: altitude error at 120 s [m]", eh, 0.0, 0.5, s, "max"),
+            _case("HDG +30 deg / ALT +50 m: heading error at 120 s [deg]", epsi, 0.0, 0.2, s, "max"),
+            _case("HDG +30 deg / ALT +50 m: airspeed error at 120 s [m/s]", abs(rows[-1]["m"]["V"] - V), 0.0, 0.1, s, "max"),
+            _case("HDG +30 deg / ALT +50 m: altitude overshoot [m]", max(h.max() - 50.0, 0.0), 0.0, 1.0, s, "max"),
+            _case("HDG +30 deg / ALT +50 m: settled (0.5 m, 0.2 deg) by [s]", t_set, 0.0, 60.0, s, "max"),
+            _case("HDG +30 deg / ALT +50 m: non-finite commands (count)", float(np.sum(~np.isfinite(cmd))), 0.0, 0.0, s, "abs"),
+            _case("HDG +30 deg / ALT +50 m: surface activity in last 30 s, max |de|,|da|,|dr| change [deg]",
+                  float(np.max(np.ptp(cmd[last, :3], axis=0)) * D), 0.0, 0.1, s, "max",
+                  note="no residual oscillation")]
+
+
+def large_step_no_spike():
+    """Anti-windup / bumpless check: at t = 1 s select ALT +300 m and HDG +150 deg together
+    (both outer loops saturate their vertical-speed and bank limits for a long time). The
+    attitude commands must stay inside their limits, the elevator must not hit its stop, and
+    the climb must end without overshooting the selected altitude."""
+    from . import autopilot as ap
+    from .engine import thrust
+    rho, V = reference_condition()
+    model = AircraftModel(NAVION)
+    x, c, info = trim_level(model, V)
+    a = ap.Autopilot()
+    a.engage(ap.measure(x), c["de"], info["thrust"] / thrust(1.0, V, model.rho(0.0)))
+    events = {240: lambda a_, m: (a_.set_hdg(m["psi"] + 150 * ap.D2R), a_.set_alt(m, m["h"] + 300.0), a_.set_spd(V))}
+    rows, _, _ = ap.fly(model, x, a, 180.0, events=events)
+    D = 180 / np.pi
+    h = np.array([r["m"]["h"] for r in rows])
+    de = np.array([abs(r["cmd"]["de"]) for r in rows]) * D
+    th = np.array([r["m"]["theta"] for r in rows]) * D
+    ph = np.array([abs(r["m"]["phi"]) for r in rows]) * D
+    s = "Large simultaneous ALT/HDG step: saturated outer loops, conditional integration"
+    return [_case("ALT +300 m with HDG +150 deg: max |elevator| [deg] (stop 25)", de.max(), 0.0, 20.0, s, "max"),
+            _case("ALT +300 m with HDG +150 deg: max pitch [deg] (command limit 15)", th.max(), 0.0, 15.0, s, "max"),
+            _case("ALT +300 m with HDG +150 deg: max bank [deg] (command limit 25)", ph.max(), 0.0, 26.0, s, "max"),
+            _case("ALT +300 m with HDG +150 deg: altitude overshoot [m]", max(h.max() - 300.0, 0.0), 0.0, 2.0, s, "max"),
+            _case("ALT +300 m with HDG +150 deg: altitude error at 180 s [m]", abs(h[-1] - 300.0), 0.0, 0.5, s, "max")]
+
+
+def ils_autoland_run(wind_kt=10.0, t_end=200.0):
+    """ILS approach from 3 nm final (on the localiser and 3 deg glideslope, wings level,
+    heading = runway course, 70 kt) to a flat runway at sea level, with a steady 90 deg
+    crosswind from the right. Ends at main-wheel contact (the Python model has no gear)."""
+    from . import autopilot as ap
+    from .engine import thrust
+    from .rigidbody import dcm_body_from_ned
+    rho, _ = reference_condition()
+    model = AircraftModel(NAVION, rho)
+    Vapp = 70 * 0.514444
+    wind = np.array([0.0, -wind_kt * 0.514444, 0.0])
+    d0 = 3 * 1852.0
+    x, c, info = trim_level(model, Vapp, h=d0 * np.tan(ap.GS_ANGLE))
+    x[0] = -d0
+    x[3:6] = x[3:6] + dcm_body_from_ned(x[9:13]) @ wind
+    a = ap.Autopilot()
+    m0 = ap.measure(x, wind, 0.0)
+    a.engage(m0, c["de"], info["thrust"] / thrust(1.0, Vapp, rho))
+    a.set_apr(m0, dict(N=0.0, E=0.0, h=0.0, course=0.0), Vapp)
+    rows, _, res = ap.fly(model, x, a, t_end, wind=wind, ground=0.0, stop_at_touchdown=True)
+    return rows, res["touchdown"]
+
+
+def ils_autoland():
+    rows, td = ils_autoland_run()
+    D = 180 / np.pi
+    s = "Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s"
+    if td is None:
+        return [_case("ILS autoland: touchdown reached", 0.0, 1.0, 0.0, s, "abs")]
+    m = td["m"]
+    gs = [r for r in rows if r["fma"].endswith("G/S") and r["t"] > 60.0]
+    c_max = max(abs(r["m"]["E"]) for r in gs)
+    return [_case("ILS 10 kt crosswind: centreline offset at touchdown [m]", abs(m["E"]), 0.0, 3.0, s, "max"),
+            _case("ILS 10 kt crosswind: sink rate at touchdown [m/s]", -m["hdot"], 0.0, 1.5, s, "max",
+                  note=f"{-m['hdot'] / 0.3048 * 60:.0f} ft/min"),
+            _case("ILS 10 kt crosswind: crab angle left at touchdown [deg]", abs(m["psi"]) * D, 0.0, 3.0, s, "max",
+                  note="decrab by rudder in the flare"),
+            _case("ILS 10 kt crosswind: bank at touchdown [deg]", abs(m["phi"]) * D, 0.0, 6.0, s, "max"),
+            _case("ILS 10 kt crosswind: max localiser deviation after 60 s [m]", c_max, 0.0, 1.0, s, "max"),
+            _case("ILS 10 kt crosswind: touchdown beyond aiming point [m]", m["N"], 0.0, 300.0, s, "max",
+                  note="aiming point 0 m; positive = past it")]
+
+
 def all_cases():
     out = []
     for f in (torque_free_axisymmetric, torque_free_asymmetric, constant_rate_attitude, ballistic,
               trim_and_linear_model, nonlinear_vs_linear_response, generalised_linear_model,
-              standstill_derivative, classical_approximation_checks, data_consistency):
+              standstill_derivative, classical_approximation_checks, data_consistency,
+              yaw_damper_dutch_roll, hdg_alt_capture, large_step_no_spike, ils_autoland):
         out += f()
     return out

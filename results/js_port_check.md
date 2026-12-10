@@ -39,6 +39,21 @@
 | bank_60_release (dt 1/240 s (real-time step)): max horizontal position error | 2.2270424e-9 | 0.0000000 | 2.23e-9 m | 0.5 | PASS |  |
 | Steady 15 m/s wind, 60 deg bank release, 60 s: attitude vs still air | 3.2155408e-11 | 0.0000000 | 3.22e-11 deg | 0.000001 | PASS | Galilean invariance |
 | Steady 15 m/s wind, 60 deg bank release, 60 s: air-relative velocity vs still air | 1.5744204e-11 | 0.0000000 | 1.57e-11 m/s | 0.000001 | PASS | Galilean invariance |
+| Autopilot HDG +30 / ALT +50 (closed loop, 1/240 s): samples compared | 2401.0000 | 2401.0000 | 0.00e+0  | 0 | PASS | 120 s at 20 Hz |
+| Autopilot HDG/ALT: max attitude error | 4.6185278e-14 | 0.0000000 | 4.62e-14 deg | 0.000001 | PASS | web/js/autopilot.js vs sixdof/autopilot.py |
+| Autopilot HDG/ALT: max airspeed error | 3.5527137e-14 | 0.0000000 | 3.55e-14 m/s | 1e-7 | PASS |  |
+| Autopilot HDG/ALT: max height error | 1.0658141e-14 | 0.0000000 | 1.07e-14 m | 0.000001 | PASS |  |
+| Autopilot HDG/ALT: max horizontal position error | 5.7126929e-13 | 0.0000000 | 5.71e-13 m | 0.00001 | PASS |  |
+| Autopilot HDG/ALT: max surface command error | 1.6542323e-14 | 0.0000000 | 1.65e-14 deg | 0.000001 | PASS | de, da, dr |
+| ILS crosswind autoland (closed loop, 1/240 s): samples compared | 3210.0000 | 3210.0000 | 0.00e+0  | 0 | PASS | 3 nm final to main-wheel contact, 20 Hz |
+| ILS autoland: samples in JS run equal Python | 3210.0000 | 3210.0000 | 0.00e+0  | 0 | PASS |  |
+| ILS autoland: max attitude error | 2.1645796e-11 | 0.0000000 | 2.16e-11 deg | 0.000001 | PASS | web/js/autopilot.js vs sixdof/autopilot.py |
+| ILS autoland: max airspeed error | 1.4019008e-11 | 0.0000000 | 1.40e-11 m/s | 1e-7 | PASS |  |
+| ILS autoland: max height error | 1.6200374e-11 | 0.0000000 | 1.62e-11 m | 0.000001 | PASS |  |
+| ILS autoland: max horizontal position error | 1.6099797e-10 | 0.0000000 | 1.61e-10 m | 0.00001 | PASS |  |
+| ILS autoland: max surface command error | 5.2639004e-11 | 0.0000000 | 5.26e-11 deg | 0.000001 | PASS | de, da, dr |
+| ILS autoland (JS): centreline offset at touchdown | 0.79100957 | 0.0000000 | 7.91e-1 m | 3 | PASS | requirement < 3 m |
+| ILS autoland (JS): sink rate at touchdown | 0.58122720 | 0.0000000 | 5.81e-1 m/s | 1.5 | PASS | requirement < 1.5 m/s |
 | Parked: sum of strut loads = weight [N] | 12232.609 | 12232.609 | 1.12e-9 N | 1.2232609441966373 | PASS | after 20 s settling |
 | Parked: nose-wheel load = W a_main/(a_nose + a_main) [N] | 1822.8603 | 1822.8603 | 4.78e-7 N | 1.2232609441966373 | PASS | statics, settled pitch 0.73 deg |
 | Parked: left = right main load [N] | 5204.8746 | 5204.8746 | 0.00e+0 N | 0.001 | PASS |  |
@@ -48,4 +63,4 @@
 | Maximum level speed at sea level (information) | 65.55 m/s = 127 kt | - | - | - | INFO | assumed engine + Nelson polar |
 | Lift-off speed at alpha_ref = 12 deg (information) | 29.53 m/s = 57 kt | - | - | - | INFO | linear CL |
 
-**43 passed, 0 failed.**
+**58 passed, 0 failed.**
