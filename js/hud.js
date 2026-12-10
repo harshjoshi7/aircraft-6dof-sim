@@ -22,7 +22,7 @@ export class Hud {
     this.vsi(cx + size / 2 + 102, cy, size, s.vs * FTm * 60);
     // readouts (left block)
     const rows = [
-      ["THR", `${Math.round(s.throttle * 100)} %`], ["AGL", `${Math.round(s.agl * FTm)} ft`],
+      ["THR", `${Math.round(s.throttle * 100)} %`], ["AGL", Number.isFinite(s.agl) ? `${Math.round(s.agl * FTm)} ft` : "--"],
       ["α", Number.isFinite(s.alpha) ? `${(s.alpha / D).toFixed(1)}°` : "--"], ["β", Number.isFinite(s.beta) ? `${(s.beta / D).toFixed(1)}°` : "--"], ["n", `${s.nz.toFixed(2)} g`],
       ["TRIM", `${(s.trim / D).toFixed(1)}°`], ["BRK", s.brake > 0 ? "ON" : "off"], ["GEAR", s.gearUp ? "UP" : "DOWN"],
     ];

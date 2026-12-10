@@ -1,8 +1,10 @@
 // Geodesy helpers: Web-Mercator tiles <-> lat/lon <-> local flat-Earth frame (N, E) around an origin.
 // Local frame: sinusoidal projection about the origin (N = R dlat, E = R cos(lat) dlon), which keeps
-// distortion well below 1 % within the 80 km scenery radius. Earth curvature is added to rendered
-// heights as a drop of d^2 / (2R) so the horizon looks right; the flight model works in the same
-// flat frame and the HUD adds the drop back when it reports altitude above mean sea level.
+// distortion well below 1 % within the 80 km scenery radius. The flight model works in this flat
+// frame, so -x[2] is already height above mean sea level and the HUD shows it directly. Earth
+// curvature only affects rendering: a drop of d^2 / (2R) is subtracted from heights when objects
+// are placed in the 3D scene (so the horizon looks right), and terrain.heightAt() adds it back so
+// the ground heights it returns are again MSL in the flat frame.
 export const R_EARTH = 6371008.8;
 const D2R = Math.PI / 180;
 

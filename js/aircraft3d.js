@@ -2,6 +2,7 @@
 // physics attitude matrix can be applied directly. Dimensions approximate the real aircraft:
 // span 10.18 m, length 8.4 m, tailplane span 4.0 m.
 import * as THREE from "three";
+import { GEAR, LIMITS } from "./physics.js";
 
 const PAINT = new THREE.MeshStandardMaterial({ color: 0xeeeae0, metalness: 0.35, roughness: 0.45 });
 const TRIM = new THREE.MeshStandardMaterial({ color: 0x1d4f91, metalness: 0.3, roughness: 0.5 });
@@ -127,4 +128,6 @@ export function animateNavion(obj, ctrl, throttle, dt, contacts, gearUp) {
     const c = contacts && contacts.find(k => k.name === ["nose", "left", "right"][i]);
     g.position.z = 0.35 - (c ? Math.min(c.pen, 0.3) : 0);
   });
+  // nose-wheel steering, same law as physics gearForces: positive angle turns the wheel right
+  p.legs[0].rotation.z = -ctrl.dr / (LIMITS.dr * Math.PI / 180) * GEAR.steer_max;
 }
