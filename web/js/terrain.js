@@ -10,6 +10,26 @@ const SEG = 32;
 const ELEV_URL = (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
 const IMG_URL = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
 const MAX_Z = 17, ROOT_Z = 9, ELEV_MAX_Z = 13, SPLIT = 2.2, MAX_ACTIVE = 8;
+const ELEV_RETRY_MS = 15000, ELEV_FALLBACK_LEVELS = 6, ELEV_ATTEMPTS = 3;
+
+// Fetch and decode one terrarium tile with retries on transient errors. Returns null on failure.
+async function fetchElevation(z, x, y) {
+  for (let attempt = 0; attempt < ELEV_ATTEMPTS; attempt++) {
+    if (attempt) await new Promise(r => setTimeout(r, 500 * 3 ** (attempt - 1)));
+    let r;
+    try { r = await fetch(ELEV_URL(z, x, y)); } catch { continue; }          // network error: retry
+    if (!r.ok) { if (r.status >= 500 || r.status === 429) continue; return null; }
+    try {
+      const bmp = await createImageBitmap(await r.blob());
+      const c = new OffscreenCanvas(256, 256), g = c.getContext("2d");
+      g.drawImage(bmp, 0, 0);
+      const d = g.getImageData(0, 0, 256, 256).data, h = new Float32Array(256 * 256);
+      for (let i = 0; i < h.length; i++) h[i] = d[4 * i] * 256 + d[4 * i + 1] + d[4 * i + 2] / 256 - 32768;
+      return h;
+    } catch { return null; }                                                 // undecodable payload
+  }
+  return null;
+}
 
 export class Terrain {
   constructor(scene, frame, heightFilter) {
@@ -19,7 +39,10 @@ export class Terrain {
     this.queue = []; this.active = 0; this.frameNo = 0;
     this.tint = new THREE.Color(1, 1, 1);
     this.texLoader = new THREE.TextureLoader(); this.texLoader.setCrossOrigin("anonymous");
-    this.stats = { loaded: 0, failed: 0, visible: 0 };
+    // elevMissing: tiles built with no elevation at any zoom (not drawn, retried later);
+    // elevCoarse: tiles built from a coarser elevation tile after the native one failed;
+    // imageryMissing: tiles drawn untextured because the imagery request failed.
+    this.stats = { loaded: 0, failed: 0, visible: 0, elevMissing: 0, elevCoarse: 0, imageryMissing: 0, lastElevFail: 0, lastElevOk: 0 };
     const cz = ROOT_Z, cx = Math.floor(lonToTileX(frame.lon0, cz)), cy = Math.floor(latToTileY(frame.lat0, cz));
     this.roots = [];
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) this.roots.push(this.tile(cz, cx + dx, cy + dy));
@@ -54,30 +77,53 @@ export class Terrain {
         .finally(() => { this.active--; });
     }
   }
+  // Elevation raster for one terrarium tile, or null if it could not be obtained.
+  // Transient failures (network errors, HTTP 5xx/429) are retried with back-off. A failed
+  // result is NOT cached: the entry is dropped after ELEV_RETRY_MS so a later request tries
+  // again, instead of a failed download permanently becoming zero-height (sea-level) data.
   elevation(z, x, y) {
     const key = `${z}/${x}/${y}`;
     if (!this.elev.has(key)) {
-      this.elev.set(key, fetch(ELEV_URL(z, x, y)).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
-        .then(b => createImageBitmap(b)).then(bmp => {
-          const c = new OffscreenCanvas(256, 256), g = c.getContext("2d");
-          g.drawImage(bmp, 0, 0);
-          const d = g.getImageData(0, 0, 256, 256).data, h = new Float32Array(256 * 256);
-          for (let i = 0; i < h.length; i++) h[i] = d[4 * i] * 256 + d[4 * i + 1] + d[4 * i + 2] / 256 - 32768;
-          return h;
-        }).catch(() => null));
+      const p = fetchElevation(z, x, y).then(h => {
+        if (h) this.stats.lastElevOk = performance.now();
+        else {
+          this.stats.lastElevFail = performance.now();
+          setTimeout(() => { if (this.elev.get(key) === p) this.elev.delete(key); }, ELEV_RETRY_MS);
+        }
+        return h;
+      });
+      this.elev.set(key, p);
     }
     return this.elev.get(key);
   }
+  // Native elevation for the tile if available, otherwise the nearest coarser tile that loads.
+  async elevationFor(t) {
+    const ez0 = Math.min(t.z, ELEV_MAX_Z);
+    for (let ez = ez0; ez >= Math.max(0, ez0 - ELEV_FALLBACK_LEVELS); ez--) {
+      const f = 2 ** (t.z - ez), ex = Math.floor(t.x / f), ey = Math.floor(t.y / f);
+      const elev = await this.elevation(ez, ex, ey);
+      if (elev) return { elev, f, ex, ey, coarse: ez < ez0 };
+    }
+    return null;
+  }
   async load(t) {
     t.state = "loading";
-    const ez = Math.min(t.z, ELEV_MAX_Z), f = 2 ** (t.z - ez);
-    const ex = Math.floor(t.x / f), ey = Math.floor(t.y / f);
     const texP = new Promise(res => this.texLoader.load(IMG_URL(t.z, t.x, t.y), res, undefined, () => res(null)));
-    const [elev, tex] = await Promise.all([this.elevation(ez, ex, ey), texP]);
+    const [src, tex] = await Promise.all([this.elevationFor(t), texP]);
+    if (!src) {
+      // No elevation at any usable zoom: do not invent a flat surface. Leave the tile undrawn
+      // (its parent, if any, stays visible and supplies heights) and retry later.
+      tex?.dispose();
+      t.state = "failed"; t.retryAt = performance.now() + ELEV_RETRY_MS; this.stats.elevMissing++;
+      return;
+    }
+    const { elev, f, ex, ey } = src;
+    t.elevCoarse = src.coarse;
+    if (src.coarse) { this.stats.elevCoarse++; t.retryAt = performance.now() + ELEV_RETRY_MS; }
+    if (!tex) this.stats.imageryMissing++;
     // vertex grid
     const n = SEG + 1, heights = new Float32Array(n * n), pos = [], uv = [];
     const sample = (px, py) => {                       // bilinear in the 256 px elevation raster
-      if (!elev) return 0;
       const fx = Math.min(Math.max(px - 0.5, 0), 254.999), fy = Math.min(Math.max(py - 0.5, 0), 254.999);
       const i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j;
       const h = (ii, jj) => elev[jj * 256 + ii];
@@ -141,12 +187,15 @@ export class Terrain {
     const want = t => t.z < MAX_Z && dist(t) < SPLIT * t.size;
     const visit = (t) => {
       t.lastUsed = this.frameNo;
+      this.revive(t);
       if (t.state === "new") this.request(t, t.z < ROOT_Z + 1 ? -1 : dist(t) / t.size);
       if (want(t)) {
         const kids = this.children(t);
-        kids.forEach(k => { k.lastUsed = this.frameNo; if (k.state === "new") this.request(k, dist(k) / k.size); });
-        if (kids.every(k => k.state === "ready" || k.state === "failed") && kids.some(k => k.state === "ready")) {
-          for (const k of kids) { if (k.state === "ready") visit(k); }
+        kids.forEach(k => { k.lastUsed = this.frameNo; this.revive(k); if (k.state === "new") this.request(k, dist(k) / k.size); });
+        // Refine only when every child has a mesh; otherwise the parent keeps covering the
+        // area (a child with no elevation would leave a hole).
+        if (kids.every(k => k.state === "ready")) {
+          for (const k of kids) visit(k);
           return;
         }
       }
@@ -181,6 +230,21 @@ export class Terrain {
       return y + curvatureDrop(N, E);               // back to height above MSL in the flat frame
     }
     return null;
+  }
+  // Return a tile to "new" so it is requested again: a tile with no elevation after its retry
+  // delay, or a tile built from coarser elevation once elevation downloads succeed again.
+  revive(t) {
+    const now = performance.now();
+    if (t.state === "failed" && t.retryAt && now > t.retryAt) {
+      t.state = "new"; t.retryAt = 0; this.stats.elevMissing = Math.max(0, this.stats.elevMissing - 1);
+    } else if (t.state === "ready" && t.elevCoarse && now > t.retryAt && this.stats.lastElevOk > t.retryAt - ELEV_RETRY_MS) {
+      this.dropMesh(t); t.elevCoarse = false; t.state = "new"; this.stats.elevCoarse--; this.stats.loaded--;
+    }
+  }
+  dropMesh(t) {
+    if (!t.mesh) return;
+    t.mesh.geometry.dispose(); t.mesh.material.map?.dispose(); t.mesh.material.dispose();
+    this.group.remove(t.mesh); t.mesh = null; t.heights = null;
   }
   setTint(c) { this.tint.copy(c); }
   dispose() {
