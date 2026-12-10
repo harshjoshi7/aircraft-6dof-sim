@@ -22,7 +22,7 @@ export class PilotInput {
     el.addEventListener("mousemove", e => { this.mouse = [e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1]; });
   }
   onPress(code) {
-    const map = { KeyC: "camera", KeyP: "pause", KeyR: "reset", KeyY: "approach", KeyG: "gear", KeyH: "help", KeyM: "mouse", KeyV: "hud" };
+    const map = { KeyC: "camera", KeyP: "pause", KeyR: "reset", KeyY: "approach", KeyG: "gear", KeyH: "help", KeyM: "mouse", KeyV: "hud", KeyZ: "autopilot" };
     if (map[code]) this.events.push(map[code]);
     if (code === "KeyM") this.mouseYoke = !this.mouseYoke;
   }
@@ -37,7 +37,7 @@ export class PilotInput {
     };
     const roll = axis(["ArrowLeft", "KeyA"], ["ArrowRight", "KeyD"]);
     const pitch = axis(["ArrowUp", "KeyW"], ["ArrowDown", "KeyS"]);
-    const yaw = axis(["KeyQ", "KeyZ"], ["KeyE", "KeyX"]);
+    const yaw = axis(["KeyQ"], ["KeyE"]);
     let gp = null;
     for (const p of (navigator.getGamepads ? navigator.getGamepads() : [])) if (p && p.connected) { gp = p; break; }
     this.gamepad = !!gp;

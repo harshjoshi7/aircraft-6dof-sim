@@ -1,5 +1,7 @@
 // Primary-flight-display style overlay drawn on a 2D canvas: attitude indicator, speed and
-// altitude tapes, heading tape, vertical speed, engine/controls state and messages.
+// altitude tapes, heading tape, vertical speed, engine/controls state and messages; with the
+// autopilot or flight director on: flight-mode annunciator (FMA), magenta flight-director bars
+// and target bugs on the speed, altitude and heading tapes.
 const KT = 1 / 0.514444, FTm = 1 / 0.3048, D = Math.PI / 180;
 
 export class Hud {
@@ -15,10 +17,18 @@ export class Hud {
     const compact = W < 900;
     const size = compact ? 150 : 200;
     const cx = W / 2, cy = H - size / 2 - 52;
-    this.attitude(cx, cy, size, s.phi, s.theta, s.fpa);
+    this.attitude(cx, cy, size, s.phi, s.theta, s.fpa, s.fd);
     this.tape(cx - size / 2 - 52, cy, size, s.V * KT, 10, "KT", s.Vtrend * KT, true, s.speedBugs);
-    this.tape(cx + size / 2 + 52, cy, size, s.hMSL * FTm, 100, "FT", 0, false);
-    this.heading(cx, cy + size / 2 + 22, size + 120, s.psi);
+    this.tape(cx + size / 2 + 52, cy, size, s.hMSL * FTm, 100, "FT", 0, false, s.altBugs);
+    this.heading(cx, cy + size / 2 + 22, size + 120, s.psi, s.hdgBug);
+    const fmaY = cy - size / 2 - 34;
+    if (s.fma) this.fma(cx, fmaY, size + 120, s.fma);
+    if (s.apDisc) {
+      g.font = "800 14px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+      const y = s.fma ? fmaY - 30 : fmaY;
+      g.fillStyle = "rgba(255,170,0,0.95)"; roundRect(g, cx - 95, y - 12, 190, 24, 5); g.fill();
+      g.fillStyle = "#111"; g.fillText("AP DISENGAGED", cx, y + 1); g.textAlign = "left";
+    }
     this.vsi(cx + size / 2 + 102, cy, size, s.vs * FTm * 60);
     // readouts (left block)
     const rows = [
@@ -43,11 +53,26 @@ export class Hud {
     }
     if (s.warning) {
       g.font = "700 14px system-ui, sans-serif"; g.textAlign = "center";
-      g.fillStyle = "rgba(230,140,0,0.9)"; roundRect(g, cx - 150, cy - size / 2 - 40, 300, 26, 6); g.fill();
-      g.fillStyle = "#111"; g.fillText(s.warning, cx, cy - size / 2 - 27); g.textAlign = "left";
+      const wy = cy - size / 2 - (s.fma ? 104 : 40), ww = g.measureText(s.warning).width + 28;
+      g.fillStyle = "rgba(230,140,0,0.9)"; roundRect(g, cx - ww / 2, wy, ww, 26, 6); g.fill();
+      g.fillStyle = "#111"; g.fillText(s.warning, cx, wy + 13); g.textAlign = "left";
     }
   }
-  attitude(cx, cy, size, phi, theta, fpa) {
+  // Flight-mode annunciator: throttle | lateral | vertical modes (green), AP / FD status.
+  fma(cx, y, w, f) {
+    const g = this.g, cells = [...f.modes, [f.ap ? "AP" : "", f.fd ? "FD" : ""].filter(Boolean).join(" ")];
+    const ws = [0.3, 0.27, 0.27, 0.16].map(k => k * w);
+    g.save(); g.fillStyle = "rgba(6,9,14,0.78)"; roundRect(g, cx - w / 2, y - 12, w, 24, 5); g.fill();
+    g.font = "700 12px ui-monospace, Consolas, monospace"; g.textAlign = "center"; g.textBaseline = "middle";
+    let x = cx - w / 2;
+    cells.forEach((t, i) => {
+      if (i) { g.strokeStyle = "rgba(255,255,255,0.25)"; g.lineWidth = 1; g.beginPath(); g.moveTo(x, y - 8); g.lineTo(x, y + 8); g.stroke(); }
+      g.fillStyle = i === 3 ? "#f4f7fb" : "#7CFF9A";
+      g.fillText(t, x + ws[i] / 2, y + 1); x += ws[i];
+    });
+    g.restore();
+  }
+  attitude(cx, cy, size, phi, theta, fpa, fd) {
     const g = this.g, r = size / 2, ppd = size / 50;     // pixels per degree of pitch
     g.save(); g.beginPath(); g.arc(cx, cy, r, 0, 2 * Math.PI); g.clip();
     g.translate(cx, cy); g.rotate(-phi);
@@ -82,6 +107,17 @@ export class Hud {
     g.moveTo(cx - r * 0.55, cy); g.lineTo(cx - r * 0.18, cy); g.lineTo(cx - r * 0.1, cy + 8);
     g.moveTo(cx + r * 0.55, cy); g.lineTo(cx + r * 0.18, cy); g.lineTo(cx + r * 0.1, cy + 8); g.stroke();
     g.fillStyle = "#ffd84d"; g.fillRect(cx - 3, cy - 3, 6, 6);
+    // flight director (split cue, aircraft-fixed): bars move toward the commanded pitch and bank
+    if (fd) {
+      const lim = r * 0.62;
+      const dy = Math.max(-lim, Math.min(lim, -(fd.theta - theta) / D * ppd));
+      const dx = Math.max(-lim, Math.min(lim, (fd.phi - phi) / D * (r * 0.6 / 20)));
+      g.strokeStyle = "rgba(0,0,0,0.55)"; g.lineWidth = 6; g.lineCap = "round";
+      g.beginPath(); g.moveTo(cx - r * 0.45, cy + dy); g.lineTo(cx + r * 0.45, cy + dy); g.moveTo(cx + dx, cy - r * 0.45); g.lineTo(cx + dx, cy + r * 0.45); g.stroke();
+      g.strokeStyle = "#e06cff"; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(cx - r * 0.45, cy + dy); g.lineTo(cx + r * 0.45, cy + dy); g.moveTo(cx + dx, cy - r * 0.45); g.lineTo(cx + dx, cy + r * 0.45); g.stroke();
+      g.lineCap = "butt";
+    }
     g.strokeStyle = "rgba(255,255,255,0.6)"; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, r, 0, 2 * Math.PI); g.stroke();
   }
   tape(x, cy, size, val, step, unit, trend, left, bugs) {
@@ -97,7 +133,10 @@ export class Hud {
       g.beginPath(); g.moveTo(left ? x + w / 2 - (big ? 10 : 6) : x - w / 2, y); g.lineTo(left ? x + w / 2 : x - w / 2 + (big ? 10 : 6), y); g.stroke();
       if (big && (v >= 0 || !left)) { g.textAlign = left ? "right" : "left"; g.fillText(v, left ? x + w / 2 - 13 : x - w / 2 + 13, y); }
     }
-    if (bugs) for (const [v, col] of bugs) { const y = cy - (v - val) / step * pps; g.fillStyle = col; g.fillRect(left ? x + w / 2 - 4 : x - w / 2, y - 1.5, 4, 3); }
+    if (bugs) for (const [v, col] of bugs) {
+      const y = Math.max(cy - h / 2 + 4, Math.min(cy + h / 2 - 4, cy - (v - val) / step * pps));   // parked at the edge when off-scale
+      g.fillStyle = col; g.fillRect(left ? x + w / 2 - 6 : x - w / 2, y - 2.5, 6, 5);
+    }
     if (trend) { g.strokeStyle = "#7CFF9A"; g.lineWidth = 3; g.beginPath(); g.moveTo(x + (left ? w / 2 - 2 : -w / 2 + 2), cy); g.lineTo(x + (left ? w / 2 - 2 : -w / 2 + 2), cy - trend / step * pps); g.stroke(); }
     g.restore();
     // current value box
@@ -107,7 +146,7 @@ export class Hud {
     g.fillText(Math.round(val), x, cy);
     g.font = "600 10px system-ui"; g.fillStyle = "#9fb3c8"; g.fillText(unit, x, cy - h / 2 - 9); g.textAlign = "left";
   }
-  heading(cx, y, w, psi) {
+  heading(cx, y, w, psi, bug) {
     const g = this.g, hdg = ((psi / D) % 360 + 360) % 360, ppd = w / 70;
     g.save(); g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, cx - w / 2, y - 12, w, 28, 6); g.fill();
     g.beginPath(); g.rect(cx - w / 2, y - 12, w, 28); g.clip();
@@ -116,6 +155,11 @@ export class Hud {
       const x = cx + (d - hdg) * ppd, dd = ((d % 360) + 360) % 360;
       g.beginPath(); g.moveTo(x, y - 12); g.lineTo(x, y - (dd % 10 === 0 ? 4 : 8)); g.stroke();
       if (dd % 10 === 0) g.fillText(({ 0: "N", 90: "E", 180: "S", 270: "W" })[dd] ?? String(dd / 10).padStart(2, "0"), x, y + 6);
+    }
+    if (bug !== null && bug !== undefined) {           // selected heading / course bug (magenta)
+      let d = ((bug / D - hdg) % 360 + 540) % 360 - 180;
+      const bx = cx + Math.max(-35, Math.min(35, d)) * ppd;
+      g.fillStyle = "#e06cff"; g.fillRect(bx - 5, y + 10, 10, 6);
     }
     g.restore();
     g.fillStyle = "#ffd84d"; g.beginPath(); g.moveTo(cx, y - 12); g.lineTo(cx - 6, y - 20); g.lineTo(cx + 6, y - 20); g.fill();
