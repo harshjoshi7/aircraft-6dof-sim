@@ -36,7 +36,9 @@ opening the file directly:
 .venv\Scripts\python.exe -m http.server 8767 --bind 127.0.0.1 --directory web
 ```
 
-Then open http://127.0.0.1:8767 in Edge or Chrome. It also works unchanged on GitHub Pages.
+Then open http://127.0.0.1:8767 in Edge or Chrome. The live version is at
+https://harshjoshi7.github.io/aircraft-6dof-sim/ (the `gh-pages` branch, published from `web/` with
+`git subtree push --prefix web origin gh-pages`).
 Internet access is needed for the map tiles and for Three.js (loaded from the jsDelivr CDN,
 pinned to version 0.170.0). Press `H` in the simulator for the controls.
 
