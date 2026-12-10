@@ -305,7 +305,16 @@ function frame(now) {
     tileTimer = 0;
     const cN = -camera.position.z, cE = camera.position.x;
     S.terrain.update(cN, cE, Math.max(1, camera.position.y + curvatureDrop(cN, cE) - groundHeight(cN, cE)));
-    $("tiles").textContent = `${S.terrain.stats.loaded} tiles loaded${S.terrain.queue.length ? `, ${S.terrain.queue.length} queued` : ""}`;
+    const ts = S.terrain.stats, problems = [];
+    // Elevation service failing recently (and not since recovered): terrain heights may be missing.
+    const elevDown = ts.lastElevFail > ts.lastElevOk && performance.now() - ts.lastElevFail < 30000;
+    if (ts.elevMissing) problems.push(`elevation unavailable for ${ts.elevMissing} tile${ts.elevMissing > 1 ? "s" : ""} (retrying)`);
+    else if (elevDown) problems.push("elevation downloads failing (retrying)");
+    if (ts.elevCoarse) problems.push(`${ts.elevCoarse} using coarser elevation`);
+    if (ts.imageryMissing) problems.push(`${ts.imageryMissing} without imagery`);
+    $("tiles").textContent = `${ts.loaded} tiles loaded${S.terrain.queue.length ? `, ${S.terrain.queue.length} queued` : ""}` +
+      (problems.length ? ` · ${problems.join(", ")}` : "");
+    $("tiles").classList.toggle("warn", ts.elevMissing > 0 || elevDown);
   }
   renderer.render(scene, camera);
   // HUD
