@@ -272,4 +272,5 @@ web/js/controls.js     keyboard, mouse-yoke and gamepad input
 web/replay.html        replay viewer for the validated Python scenarios
 tests/js/check_model.mjs  browser model vs Python model
 pyproject.toml         package metadata (pip install -e .) and pytest settings
+.github/workflows/ci.yml  runs pytest and the browser-model check on push and pull request
 ```
