@@ -1,0 +1,80 @@
+"""Aircraft model: stability-derivative aerodynamics + rigid body.
+
+Aerodynamic coefficients (Nelson Ch. 2-3 and 5; Etkin & Reid Ch. 5), with
+alpha = atan(w/u), beta = asin(v/V), hat-rates p b/2V, q c/2V, r b/2V, alpha_dot c/2V.
+Body axes coincide with the stability axes of the reference flight condition, so
+alpha and beta are measured from that reference (alpha_ref = 0, CL(0) = CL0).
+
+  CL = CL0 + CLa a + CLq q^ + CLadot adot^ + CLde de
+  CD = CDp + K CL^2                       (polar reproducing CD_ref and CD_alpha)
+  Cm = Cma a + Cmq q^ + Cmadot adot^ + Cmde de      (Cm = 0 at the reference)
+  CY = CYb b + CYdr dr
+  Cl = Clb b + Clp p^ + Clr r^ + Clda da + Cldr dr
+  Cn = Cnb b + Cnp p^ + Cnr r^ + Cnda da + Cndr dr
+
+Lift and drag act in the stability (wind) frame and are rotated to body axes by alpha.
+Thrust acts along body x, magnitude set by the throttle input [N].
+
+The alpha_dot terms make the equations implicit. Because CL_alpha_dot enters only the
+Z-force, the derivative is evaluated in two passes: (1) translational accelerations
+with the alpha_dot lift term from the previous estimate (exact when CLadot = 0, as for
+the Navion; otherwise iterated to convergence), (2) alpha_dot from u_dot, w_dot, then
+moments.
+"""
+import numpy as np
+
+from .rigidbody import rigid_body_derivative, inertia_matrix, G0
+from .atmosphere import isa
+
+
+class AircraftModel:
+    def __init__(self, ac, altitude_density=None):
+        self.ac = ac
+        self.I = inertia_matrix(ac.Ix, ac.Iy, ac.Iz, ac.Ixz)
+        self.I_inv = np.linalg.inv(self.I)
+        self.rho_fixed = altitude_density
+
+    def rho(self, h):
+        if self.rho_fixed is not None:
+            return self.rho_fixed
+        return isa(min(max(h, -1000.0), 11000.0))[2]
+
+    def aero(self, x, ctrl, adot):
+        """Forces/moments in body axes [N, N m] (no gravity) plus diagnostics."""
+        ac = self.ac
+        u, v, w = x[3:6]
+        p, q, r = x[6:9]
+        V = np.sqrt(u * u + v * v + w * w)
+        alpha = np.arctan2(w, u)
+        beta = np.arcsin(np.clip(v / V, -1, 1))
+        rho = self.rho(-x[2])
+        qbar = 0.5 * rho * V * V
+        ph, qh, rh = p * ac.b / (2 * V), q * ac.c / (2 * V), r * ac.b / (2 * V)
+        adh = adot * ac.c / (2 * V)
+        de, da, dr, T = ctrl["de"], ctrl["da"], ctrl["dr"], ctrl["thrust"]
+        CL = ac.CL0 + ac.CLa * alpha + ac.CLq * qh + ac.CLadot * adh + ac.CLde * de
+        CD = ac.CDp + ac.K_polar * CL ** 2
+        Cm = ac.Cma * alpha + ac.Cmq * qh + ac.Cmadot * adh + ac.Cmde * de
+        CY = ac.CYb * beta + ac.CYdr * dr
+        Cl = ac.Clb * beta + ac.Clp * ph + ac.Clr * rh + ac.Clda * da + ac.Cldr * dr
+        Cn = ac.Cnb * beta + ac.Cnp * ph + ac.Cnr * rh + ac.Cnda * da + ac.Cndr * dr
+        L, D, Y = qbar * ac.S * CL, qbar * ac.S * CD, qbar * ac.S * CY
+        ca, sa = np.cos(alpha), np.sin(alpha)
+        F = np.array([-D * ca + L * sa + T, Y, -D * sa - L * ca])
+        M = np.array([qbar * ac.S * ac.b * Cl, qbar * ac.S * ac.c * Cm, qbar * ac.S * ac.b * Cn])
+        return F, M, dict(V=V, alpha=alpha, beta=beta, qbar=qbar, CL=CL, CD=CD)
+
+    def derivative(self, t, x, ctrl):
+        u, w = x[3], x[5]
+        adot = 0.0
+        for _ in range(20):
+            F, M, _ = self.aero(x, ctrl, adot)
+            xd = rigid_body_derivative(x, F, M, self.ac.m, self.I, self.I_inv)
+            udot, wdot = xd[3], xd[5]
+            new = (u * wdot - w * udot) / (u * u + w * w)
+            if abs(new - adot) < 1e-12 or self.ac.CLadot == 0.0:
+                adot = new
+                break
+            adot = new
+        F, M, _ = self.aero(x, ctrl, adot)
+        return rigid_body_derivative(x, F, M, self.ac.m, self.I, self.I_inv)
