@@ -1,16 +1,23 @@
-# Aircraft 6-DOF flight simulator with telemetry replay (North American Navion)
+# Aircraft 6-DOF flight simulator (North American Navion)
 
-A modular, nonlinear six-degree-of-freedom rigid-body flight simulator. It covers:
+A nonlinear six-degree-of-freedom flight simulator that you can **fly yourself in 3D** over real
+terrain, from real runways. The flight model is verified against exact solutions and an
+independent textbook linear model.
 
-- **trim** in steady level flight;
-- **numerical linearisation** and modal (stability) analysis;
-- **scripted manoeuvres**, exported as telemetry to an interactive **browser replay viewer**
-  (chase view, ground track, time-history charts with hover readout).
+- **Fly it:** a browser simulator (Three.js) with streamed satellite imagery and elevation,
+  real runway layouts from OurAirports, a physically based sky with a real sun position, cumulus
+  clouds, wind and turbulence, runway lights and working PAPI. Keyboard, mouse-yoke or gamepad;
+  chase, cockpit, tower and orbit cameras; a primary-flight-display overlay; graded touchdowns;
+  and a CSV flight recorder.
+- **Analyse it (Python):** trim, numerical linearisation, modal analysis and scripted
+  manoeuvres, with a [replay page](web/replay.html) for the validated time histories.
+- **The same physics in both:** the browser flight model is a line-by-line port of the Python
+  model, and an automated check shows it reproduces the Python trajectories.
 
 The aircraft is the North American Navion, a four-seat general-aviation aircraft, using the
 stability derivatives published in Nelson's *Flight Stability and Automatic Control*.
 
-![Replay viewer](results/viewer.png)
+![Three nm final to runway 08 at Innsbruck](results/simulator_innsbruck.png)
 
 ## Quick start
 
@@ -22,8 +29,22 @@ python -m venv .venv
 .venv\Scripts\python.exe run_scenarios.py   # fly the manoeuvres -> results/*.csv, web/data.js
 ```
 
-Open `web/index.html` in a browser. It is a static page (no server or install needed) and also
-works on GitHub Pages.
+**Fly the simulator.** The page uses JavaScript modules, so serve the `web` folder rather than
+opening the file directly:
+
+```powershell
+.venv\Scripts\python.exe -m http.server 8767 --bind 127.0.0.1 --directory web
+```
+
+Then open http://127.0.0.1:8767 in Edge or Chrome. It also works unchanged on GitHub Pages.
+Internet access is needed for the map tiles and for Three.js (loaded from the jsDelivr CDN,
+pinned to version 0.170.0). Press `H` in the simulator for the controls.
+
+**Check the browser flight model against Python** (needs Node.js; also run by pytest):
+
+```powershell
+node tests/js/check_model.mjs              # -> results/js_port_check.md
+```
 
 ## Physics and method
 
@@ -133,6 +154,63 @@ Scenarios flown by `run_scenarios.py` (nonlinear; telemetry in `results/*.csv` a
 
 ![Scenarios](results/scenarios.png)
 
+## Interactive simulator
+
+![Take-off from Innsbruck](results/simulator_takeoff.png)
+
+### What is added for piloted flight
+
+The browser model (`web/js/physics.js`) is the Python model plus the items below. These are
+**assumptions** needed to fly from a runway; they are not from Nelson and are not validated
+against Navion data.
+
+| Addition | Model | Values (assumed) |
+|---|---|---|
+| Engine and propeller | Thrust = throttle x min(static cap x sigma, eta_p P lapse / V), with Gagg-Ferrar power lapse sigma - (1 - sigma)/7.55 | P = 205 hp (Continental E-185 take-off rating), eta_p = 0.80, static thrust 2.9 kN |
+| Landing gear | Three spring-damper struts with tanh-smoothed rolling, braking and side friction; nose-wheel steering linked to the rudder pedals | Nose 1.9 m ahead of the CG, mains 0.35 m behind, track 2.6 m, 1.15 m below the CG; k = 40/70 kN/m; mu = 0.025 rolling, 0.55 braking, 0.7 side |
+| Control travel | Elevator +/-25 deg, aileron +/-15 deg, rudder +/-25 deg; elevator trim +/-10 deg | |
+| Wind and turbulence | Steady wind with a logarithmic profile near the ground, plus first-order Gauss-Markov gusts (time constant 2 s, sigma up to 4 m/s). Aerodynamics use the air-relative velocity | Simplified; not a Dryden or von Karman spectrum |
+| Crash and touchdown logic | Crash if airframe points touch the ground or sink rate exceeds 3.6 m/s (about 700 ft/min) at gear contact. Touchdowns are graded by sink rate and position relative to the aiming point | |
+| Integration | Classical RK4 at a fixed 1/240 s step, in real time | |
+
+The model is still linear in the aerodynamic derivatives, so **it cannot stall**. The HUD shows
+an amber speed bug where the angle of attack reaches 12 deg, and a warning above it, to mark
+where the linear model stops being credible.
+
+### Browser model vs Python model
+
+`node tests/js/check_model.mjs` writes [`results/js_port_check.md`](results/js_port_check.md).
+**33 of 33 checks pass.**
+
+| Check | Result |
+|---|---|
+| Trim at 53.381 m/s (thrust, alpha, elevator) | thrust within 1.3e-11 N of Python |
+| All four Python scenarios replayed with RK4 at 5 ms, compared with the Python CSVs (DOP853, rtol 1e-9) | attitude within 1e-4 deg, airspeed within 1e-5 m/s, height within 1e-3 m, position within 1 cm |
+| Same at the real-time step of 1/240 s (elevator doublet, 60 deg bank release) | within 1e-2 deg, 1e-3 m/s, 5 cm, 0.5 m |
+| Parked on the gear: strut loads sum to the weight; nose-wheel load matches the moment balance at the settled pitch angle (0.73 deg) | to 1e-12 N and 5e-7 N |
+| Engine model formulas | exact |
+
+Derived from the assumed engine (information only): maximum level speed at sea level is
+65.6 m/s (127 kt), and the speed at which alpha reaches 12 deg is 29.5 m/s (57 kt).
+
+### Scenery and data sources
+
+| Item | Source | Notes |
+|---|---|---|
+| Runways | [OurAirports](https://ourairports.com/data/) `runways.csv` (public domain), retrieved 10 Dec 2026 | Threshold coordinates, elevations, true headings, width and displaced thresholds for LOWI, KSFO (10R/28L), LXGB, NZQN and EGLC |
+| Elevation | [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (open data; sources include SRTM, GMTED2010, NED and ETOPO1) | Terrarium PNG encoding. Sea level is clamped at 0 m (no bathymetry). The terrain is blended to the runway elevation within 300 m of the strip |
+| Imagery | Esri World Imagery tile service | Attribution shown in the app. Check Esri's terms of use before any commercial use |
+| Sky | Preetham analytic sky model (three.js `Sky`), sun position from date, latitude and local solar time | Sun position accurate to about 1 deg |
+| Runway markings, lights, PAPI | Drawn by the app to the ICAO Annex 14 layout (simplified). PAPI units are set at 2.50, 2.83, 3.17 and 3.50 deg | |
+
+Terrain streams as a quadtree of Web-Mercator tiles (zoom 9 to 17) refined around the camera,
+with skirts to hide cracks. Positions use a local flat-Earth frame about the runway midpoint
+(sinusoidal projection; distortion below 1% within the 80 km scenery). Earth curvature is drawn
+as a d^2/2R drop so the horizon looks right. The flight model reads ground height from the
+same vertex grids that are drawn, so the wheels touch what you see.
+
+![Queenstown, Lake Wakatipu](results/simulator_queenstown.png)
+
 ## Limitations
 
 - The aerodynamics are linear in the derivatives. There is no stall, no Mach or
@@ -141,9 +219,16 @@ Scenarios flown by `run_scenarios.py` (nonlinear; telemetry in `results/*.csv` a
   aero model, not a stall- or high-alpha-capable model.
 - Body axes are taken as the reference stability axes, so derivatives are not re-resolved at
   large alpha.
-- Thrust is constant (no throttle or speed dependence). There is no engine or actuator
-  dynamics, and no control limits.
-- Flat, non-rotating Earth (fine for these short, low-speed manoeuvres); no wind or turbulence.
+- Python model: thrust is constant (no throttle or speed dependence), with no wind or
+  turbulence. The browser simulator adds an engine, landing gear, wind and turbulence (see
+  above); those additions are assumptions and are not validated against Navion data.
+- No engine or actuator dynamics; no propeller torque, P-factor or slipstream; no flaps; the
+  gear has no effect on drag.
+- Flat, non-rotating Earth (fine for these short, low-speed flights).
+- The simulator's terrain is as accurate as the open elevation data (roughly 30 m resolution
+  in most places). Away from the runway, ground contact uses the drawn mesh, which is coarser
+  far from the camera.
+- The simulator needs an internet connection for map tiles and Three.js.
 - Single aircraft and flight condition. Adding another aircraft means adding one data block in
   `sixdof/aircraft.py`.
 
@@ -156,5 +241,14 @@ sixdof/model.py        stability-derivative aerodynamics, alpha-dot handling
 sixdof/analysis.py     trim, linearisation, analytic linear model, modes, integration
 sixdof/validation.py   verification cases
 run_scenarios.py       manoeuvres -> CSV, web/data.js, plots
-web/index.html         replay viewer (vanilla JS, canvas)
+web/index.html         interactive 3D simulator (Three.js)
+web/js/physics.js      browser flight model (port of sixdof/ + engine, gear, wind)
+web/js/terrain.js      streamed elevation + imagery quadtree
+web/js/runway.js       runway geometry, markings, lights, PAPI, terrain flattening
+web/js/sky.js          sky, sun, clouds
+web/js/aircraft3d.js   Navion 3D model with moving control surfaces
+web/js/hud.js          primary flight display overlay
+web/js/controls.js     keyboard, mouse-yoke and gamepad input
+web/replay.html        replay viewer for the validated Python scenarios
+tests/js/check_model.mjs  browser model vs Python model
 ```
