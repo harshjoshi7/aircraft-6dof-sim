@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Navion 6-DOF telemetry replay</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #1f1f1f; --ink2: #5f5f5f; --line: #e3e3e0;
+    --s1: #257de0; --s2: #f47230; --s3: #00a888; --s4: #d28e05; --sky: #dfeaf6; --ground: #e9e4d8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { padding: 18px 24px 6px; }
+  h1 { font-size: 20px; margin: 0 0 4px; font-weight: 650; }
+  header p { margin: 0; color: var(--ink2); max-width: 900px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 12px 24px; }
+  select, button, input[type=range] { font: inherit; }
+  select { max-width: 100%; }
+  select, button { padding: 6px 10px; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--ink); color: #fff; border-color: var(--ink); min-width: 80px; }
+  label { color: var(--ink2); }
+  #scrub { flex: 1 1 260px; accent-color: var(--s1); }
+  main { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 14px; padding: 0 24px 24px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card h2 { font-size: 13px; margin: 0 0 8px; color: var(--ink2); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  canvas { display: block; width: 100%; }
+  #view { aspect-ratio: 16 / 10; border-radius: 6px; }
+  .readout { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 12px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+  .readout div { display: flex; flex-direction: column; }
+  .readout span:first-child { color: var(--ink2); font-size: 12px; }
+  .readout span:last-child { font-size: 15px; font-weight: 600; }
+  .charts canvas { height: 150px; margin-bottom: 6px; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink2); margin: 0 0 2px 2px; }
+  .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th, td { text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink2); font-weight: 600; }
+  .note { color: var(--ink2); font-size: 12px; margin-top: 8px; }
+  #track { height: 220px; }
+  @media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); padding: 0 12px 16px; } .bar, header { padding-left: 12px; padding-right: 12px; } #scenario { flex: 1 1 100%; } .readout { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Navion 6-DOF flight simulator: telemetry replay</h1>
+  <p>Nonlinear rigid-body simulation (quaternion attitude, stability-derivative aerodynamics from Nelson, Table B.1) trimmed in level flight at sea level. Pick a manoeuvre and play it back: the 3-D view, telemetry and charts are all generated from the simulator's output.</p>
+</header>
+<div class="bar">
+  <label for="scenario">Scenario</label>
+  <select id="scenario"></select>
+  <button id="play" class="primary">Play</button>
+  <label for="speed">Speed</label>
+  <select id="speed"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option></select>
+  <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Time">
+  <span id="tlabel" style="font-variant-numeric: tabular-nums; min-width: 90px;"></span>
+</div>
+<main>
+  <section>
+    <div class="card">
+      <h2>Chase view</h2>
+      <canvas id="view"></canvas>
+      <div class="readout" id="readout"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h2>Ground track (top) and height profile (side)</h2>
+      <canvas id="track"></canvas>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <h2>Linear modes at trim</h2>
+      <table id="modes"></table>
+      <p class="note" id="trimnote"></p>
+    </div>
+  </section>
+  <section class="card charts">
+    <h2>Telemetry</h2>
+    <div id="charts"></div>
+    <p class="note">Hover a chart to read values. Angles in degrees, rates in deg/s, speed in m/s, height change in m. Load factor n<sub>z</sub> = aerodynamic normal force / weight.</p>
+  </section>
+</main>
+<script src="data.js"></script>
+<script>
+"use strict";
+const D = window.SIM_DATA;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const COL = { s1: css("--s1"), s2: css("--s2"), s3: css("--s3"), s4: css("--s4"), ink: css("--ink"), ink2: css("--ink2"), line: css("--line") };
+const COLORS = [COL.s1, COL.s2, COL.s3];
+let playT = null, sc = null, idx = 0, playing = false, speed = 1, lastT = null, hoverT = null;
+
+const sel = document.getElementById("scenario");
+D.scenarios.forEach((s, i) => sel.add(new Option(s.title, i)));
+sel.onchange = () => load(+sel.value);
+document.getElementById("speed").onchange = e => speed = +e.target.value;
+const playBtn = document.getElementById("play");
+playBtn.onclick = () => { playing = !playing; if (playing && idx >= sc.data.t.length - 1) idx = 0; playBtn.textContent = playing ? "Pause" : "Play"; lastT = null; playT = null; };
+const scrub = document.getElementById("scrub");
+scrub.oninput = () => { playT = null; idx = Math.round(scrub.value / 1000 * (sc.data.t.length - 1)); draw(); };
+
+// ---------- charts
+const chartHost = document.getElementById("charts");
+const charts = [];
+[["Attitude", [["phi", "Bank φ"], ["theta", "Pitch θ"], ["psi", "Heading ψ"]]],
+ ["Body rates", [["p", "p"], ["q", "q"], ["r", "r"]]],
+ ["Aerodynamic angles", [["alpha", "α"], ["beta", "β"]]],
+ ["Airspeed V", [["V", "V"]]],
+ ["Load factor", [["nz", "n_z"]]],
+ ["Height change", [["h", "Δh"]]],
+ ["Control deflections from trim", [["de", "δe"], ["da", "δa"], ["dr", "δr"]]]].forEach(([title, series]) => {
+  const wrap = document.createElement("div");
+  const lg = document.createElement("div");
+  lg.className = "legend";
+  lg.innerHTML = `<b style="color:${COL.ink};font-weight:600">${title}</b>` + (series.length > 1 ? series.map((s, i) => `<span><i style="background:${COLORS[i]}"></i>${s[1]}</span>`).join("") : "");
+  const cv = document.createElement("canvas");
+  wrap.append(lg, cv);
+  chartHost.append(wrap);
+  const ch = { cv, series, title };
+  cv.addEventListener("mousemove", e => { const r = cv.getBoundingClientRect(); hoverT = tFromX(ch, e.clientX - r.left); draw(); });
+  cv.addEventListener("mouseleave", () => { hoverT = null; draw(); });
+  charts.push(ch);
+});
+
+function fit(cv) {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); return [g, r.width, r.height];
+}
+const PAD = { l: 46, r: 10, t: 8, b: 20 };
+function tFromX(ch, x) { const t = sc.data.t; const w = ch.w - PAD.l - PAD.r; return Math.max(0, Math.min(t[t.length - 1], (x - PAD.l) / w * t[t.length - 1])); }
+function niceTicks(lo, hi, n) {
+  const span = hi - lo || 1, step0 = span / n, mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0);
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(10)); return out;
+}
+function drawChart(ch) {
+  const [g, w, h] = fit(ch.cv); ch.w = w; g.clearRect(0, 0, w, h);
+  const d = sc.data, t = d.t, T = t[t.length - 1];
+  let lo = Infinity, hi = -Infinity;
+  ch.series.forEach(([k]) => d[k].forEach(v => { lo = Math.min(lo, v); hi = Math.max(hi, v); }));
+  if (hi - lo < 1e-6) { hi += 0.5; lo -= 0.5; }
+  const padv = (hi - lo) * 0.08; lo -= padv; hi += padv;
+  const X = v => PAD.l + v / T * (w - PAD.l - PAD.r), Y = v => PAD.t + (hi - v) / (hi - lo) * (h - PAD.t - PAD.b);
+  g.font = "11px system-ui, sans-serif"; g.fillStyle = COL.ink2; g.strokeStyle = COL.line; g.lineWidth = 1;
+  niceTicks(lo, hi, 4).forEach(v => { g.beginPath(); g.moveTo(PAD.l, Y(v)); g.lineTo(w - PAD.r, Y(v)); g.stroke(); g.textAlign = "right"; g.fillText(+v.toPrecision(4), PAD.l - 6, Y(v) + 4); });
+  g.textAlign = "center"; niceTicks(0, T, 6).forEach(v => g.fillText(v + " s", X(v), h - 5));
+  ch.series.forEach(([k], i) => {
+    g.strokeStyle = COLORS[i]; g.lineWidth = 2; g.beginPath();
+    d[k].forEach((v, j) => j ? g.lineTo(X(t[j]), Y(v)) : g.moveTo(X(t[j]), Y(v))); g.stroke();
+  });
+  // playback cursor
+  g.strokeStyle = COL.ink; g.lineWidth = 1; g.beginPath(); g.moveTo(X(t[idx]), PAD.t); g.lineTo(X(t[idx]), h - PAD.b); g.stroke();
+  if (hoverT !== null) {
+    const j = Math.min(t.length - 1, Math.max(0, Math.round(hoverT / T * (t.length - 1))));
+    g.setLineDash([3, 3]); g.strokeStyle = COL.ink2; g.beginPath(); g.moveTo(X(t[j]), PAD.t); g.lineTo(X(t[j]), h - PAD.b); g.stroke(); g.setLineDash([]);
+    const lines = [`t = ${t[j].toFixed(2)} s`].concat(ch.series.map(([k, n]) => `${n}: ${d[k][j].toFixed(3)}`));
+    const bw = 8 + Math.max(...lines.map(s => g.measureText(s).width)), bh = 6 + 15 * lines.length;
+    let bx = X(t[j]) + 10; if (bx + bw > w) bx = X(t[j]) - 10 - bw;
+    g.fillStyle = "rgba(255,255,255,0.95)"; g.strokeStyle = COL.line; g.fillRect(bx, PAD.t + 2, bw, bh); g.strokeRect(bx, PAD.t + 2, bw, bh);
+    g.textAlign = "left"; lines.forEach((s, i) => { g.fillStyle = i ? COL.ink : COL.ink2; g.fillText(s, bx + 4, PAD.t + 16 + 15 * i); });
+    ch.series.forEach(([k], i) => { g.fillStyle = "#fff"; g.strokeStyle = COLORS[i]; g.lineWidth = 2; g.beginPath(); g.arc(X(t[j]), Y(d[k][j]), 4, 0, 7); g.fill(); g.stroke(); });
+  }
+}
+
+// ---------- 3-D chase view
+// Simple aircraft wireframe in body axes (x forward, y right, z down), scaled to the real span.
+function aircraftLines(b, c) {
+  const f = b / 10.18;  // Navion span 10.18 m
+  const P = (x, y, z) => [x * f, y * f, z * f];
+  const L = [];
+  // fuselage
+  L.push([P(2.6, 0, 0), P(1.2, 0.45, 0.1), P(-1.0, 0.45, 0), P(-5.2, 0.12, -0.1), P(-5.2, -0.12, -0.1), P(-1.0, -0.45, 0), P(1.2, -0.45, 0.1), P(2.6, 0, 0)]);
+  L.push([P(2.6, 0, 0), P(1.2, 0, -0.55), P(-1.0, 0, -0.7), P(-5.2, 0, -0.2)]);
+  L.push([P(2.6, 0, 0), P(1.2, 0, 0.55), P(-1.0, 0, 0.5), P(-5.2, 0, 0.1)]);
+  // wing (slight dihedral drawn for looks)
+  L.push([P(0.6, 0, 0.3), P(0.3, 5.09, 0.0), P(-0.9, 5.09, 0.0), P(-1.3, 0, 0.3), P(-0.9, -5.09, 0.0), P(0.3, -5.09, 0.0), P(0.6, 0, 0.3)]);
+  // horizontal tail
+  L.push([P(-4.2, 0, -0.1), P(-4.5, 1.8, -0.1), P(-5.3, 1.8, -0.1), P(-5.3, -1.8, -0.1), P(-4.5, -1.8, -0.1), P(-4.2, 0, -0.1)]);
+  // fin
+  L.push([P(-4.0, 0, -0.2), P(-5.0, 0, -1.7), P(-5.5, 0, -1.7), P(-5.4, 0, -0.1)]);
+  return L;
+}
+function rotBodyToNed(phi, th, psi) {
+  const [cf, sf, ct, st, cp, sp] = [Math.cos(phi), Math.sin(phi), Math.cos(th), Math.sin(th), Math.cos(psi), Math.sin(psi)];
+  return [[ct * cp, sf * st * cp - cf * sp, cf * st * cp + sf * sp],
+          [ct * sp, sf * st * sp + cf * cp, cf * st * sp - sf * cp],
+          [-st, sf * ct, cf * ct]];
+}
+const mul = (M, v) => [0, 1, 2].map(i => M[i][0] * v[0] + M[i][1] * v[1] + M[i][2] * v[2]);
+function drawView() {
+  const cv = document.getElementById("view"); const [g, w, h] = fit(cv);
+  const d = sc.data, r2d = Math.PI / 180;
+  const phi = d.phi[idx] * r2d, th = d.theta[idx] * r2d, psi = d.psi[idx] * r2d;
+  const b = D.aircraft.b;
+  // Chase camera: behind and above the aircraft, following its heading only (level camera),
+  // so bank and pitch read directly against the horizon.
+  const camBack = 2.4 * b, camUp = 0.45 * b, foc = 0.9 * w, near = 0.5;
+  const cps = Math.cos(psi), sps = Math.sin(psi);
+  const camFrame = p => [cps * p[0] + sps * p[1] + camBack, -sps * p[0] + cps * p[1], p[2] + camUp]; // fwd, right, down
+  const proj = c => [w / 2 + foc * c[1] / c[0], h * 0.42 + foc * c[2] / c[0]];
+  const toCam = p => { const c = camFrame(p); return c[0] > near ? proj(c) : null; };
+  const segment = (p1, p2) => { // draw a world segment clipped at the camera's near plane
+    let a = camFrame(p1), c = camFrame(p2);
+    if (a[0] <= near && c[0] <= near) return;
+    if (a[0] <= near || c[0] <= near) {
+      const s = (near - a[0]) / (c[0] - a[0]), m = [0, 1, 2].map(i => a[i] + s * (c[i] - a[i]));
+      if (a[0] <= near) a = m; else c = m;
+    }
+    const A = proj(a), C = proj(c); g.beginPath(); g.moveTo(A[0], A[1]); g.lineTo(C[0], C[1]); g.stroke();
+  };
+  // sky and ground: horizon at infinity is the screen row of the camera's eye level
+  const hy = h * 0.42;
+  g.fillStyle = css("--sky"); g.fillRect(0, 0, w, h);
+  g.fillStyle = css("--ground"); g.fillRect(0, hy, w, h);
+  // ground grid on a plane 3 spans below the aircraft, scrolling with position
+  const gz = 3 * b, sp = 2 * b, N0 = d.N[idx], E0 = d.E[idx], R = 60 * sp;
+  g.strokeStyle = "rgba(120,110,90,0.35)"; g.lineWidth = 1;
+  for (let k = -60; k <= 60; k++) {
+    const n = Math.floor(N0 / sp) * sp + k * sp - N0, e = Math.floor(E0 / sp) * sp + k * sp - E0;
+    segment([n, -R, gz], [n, R, gz]);
+    segment([-R, e, gz], [R, e, gz]);
+  }
+  g.strokeStyle = COL.ink2; g.beginPath(); g.moveTo(0, hy); g.lineTo(w, hy); g.stroke();
+  // aircraft
+  const M = rotBodyToNed(phi, th, psi);
+  g.strokeStyle = COL.ink; g.lineWidth = 1.8; g.lineJoin = "round";
+  aircraftLines(b, D.aircraft.c).forEach(poly => {
+    g.beginPath(); poly.forEach((p, i) => { const q = toCam(mul(M, p)); if (!q) return; i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]); }); g.stroke();
+  });
+  g.fillStyle = COL.ink2; g.font = "12px system-ui, sans-serif"; g.textAlign = "left";
+  g.fillText(`t = ${d.t[idx].toFixed(2)} s`, 10, 18);
+}
+function drawTrack() {
+  const cv = document.getElementById("track"); const [g, w, h] = fit(cv); g.clearRect(0, 0, w, h);
+  const d = sc.data, half = w / 2 - 8;
+  const panel = (x0, xs, ys, lx, ly, equal) => {
+    let xl = Math.min(...xs), xh = Math.max(...xs), yl = Math.min(...ys), yh = Math.max(...ys);
+    if (xh - xl < 1) { xh += 1; xl -= 1; } if (yh - yl < 1) { yh += 1; yl -= 1; }
+    const pw = half - 50, ph = h - 40;
+    let sx = pw / (xh - xl), sy = ph / (yh - yl);
+    if (equal) { const s = Math.min(sx, sy); sx = sy = s; }
+    const X = v => x0 + 44 + (v - xl) * sx, Y = v => 10 + ph - (v - yl) * sy;
+    g.strokeStyle = COL.line; g.strokeRect(x0 + 44, 10, pw, ph);
+    g.strokeStyle = COL.s1; g.lineWidth = 2; g.beginPath(); xs.forEach((v, j) => j ? g.lineTo(X(v), Y(ys[j])) : g.moveTo(X(v), Y(ys[j]))); g.stroke();
+    g.fillStyle = COL.s2; g.beginPath(); g.arc(X(xs[idx]), Y(ys[idx]), 5, 0, 7); g.fill();
+    g.fillStyle = COL.ink2; g.font = "11px system-ui, sans-serif"; g.textAlign = "center";
+    g.fillText(lx, x0 + 44 + pw / 2, h - 6);
+    g.save(); g.translate(x0 + 12, 10 + ph / 2); g.rotate(-Math.PI / 2); g.fillText(ly, 0, 0); g.restore();
+    g.textAlign = "left"; g.fillText(`${xl.toFixed(0)}…${xh.toFixed(0)} m`, x0 + 48, 24);
+  };
+  panel(0, d.E, d.N, "East [m]", "North [m]", true);
+  const dist = [0]; for (let j = 1; j < d.N.length; j++) dist.push(dist[j - 1] + Math.hypot(d.N[j] - d.N[j - 1], d.E[j] - d.E[j - 1]));
+  panel(w / 2 + 8, dist, d.h, "Distance flown over ground [m]", "Height change [m]", false);
+}
+function readout() {
+  const d = sc.data, i = idx;
+  const items = [["Time", d.t[i].toFixed(2) + " s"], ["Airspeed", d.V[i].toFixed(2) + " m/s"], ["Height change", d.h[i].toFixed(1) + " m"], ["Load factor", d.nz[i].toFixed(3) + " g"],
+    ["Bank φ", d.phi[i].toFixed(2) + "°"], ["Pitch θ", d.theta[i].toFixed(2) + "°"], ["Heading ψ", d.psi[i].toFixed(1) + "°"], ["α / β", d.alpha[i].toFixed(2) + "° / " + d.beta[i].toFixed(2) + "°"],
+    ["p", d.p[i].toFixed(2) + " °/s"], ["q", d.q[i].toFixed(2) + " °/s"], ["r", d.r[i].toFixed(2) + " °/s"], ["δe / δa / δr", [d.de[i], d.da[i], d.dr[i]].map(v => v.toFixed(1)).join(" / ") + "°"]];
+  document.getElementById("readout").innerHTML = items.map(([k, v]) => `<div><span>${k}</span><span>${v}</span></div>`).join("");
+}
+function draw() {
+  if (!sc) return;
+  drawView(); drawTrack(); readout(); charts.forEach(drawChart);
+  scrub.value = Math.round(idx / (sc.data.t.length - 1) * 1000);
+  document.getElementById("tlabel").textContent = `${sc.data.t[idx].toFixed(2)} / ${sc.data.t[sc.data.t.length - 1].toFixed(0)} s`;
+}
+function load(i) { sc = D.scenarios[i]; idx = 0; hoverT = null; playT = null; draw(); }
+function tick(ts) {
+  requestAnimationFrame(tick);
+  if (playing && sc) {
+    if (lastT !== null) {
+      const t = sc.data.t;
+      if (playT === null) playT = t[idx];
+      playT += (ts - lastT) / 1000 * speed;
+      while (idx < t.length - 1 && t[idx + 1] <= playT) idx++;
+      if (idx >= t.length - 1) { playing = false; playBtn.textContent = "Play"; }
+      draw();
+    }
+    lastT = ts;
+  }
+}
+// modes table
+const MODES = [["short_period", "Short period"], ["phugoid", "Phugoid"], ["dutch_roll", "Dutch roll"], ["roll", "Roll subsidence"], ["spiral", "Spiral"]];
+document.getElementById("modes").innerHTML = "<tr><th>Mode</th><th>λ [1/s]</th><th>ω<sub>n</sub> [rad/s]</th><th>ζ</th><th>Period [s]</th><th>t<sub>½</sub> [s]</th></tr>" +
+  MODES.map(([k, n]) => { const m = D.modes[k]; return `<tr><td>${n}</td><td>${m.re.toFixed(4)}${Math.abs(m.im) > 1e-9 ? " ± " + m.im.toFixed(4) + "j" : ""}</td><td>${m.wn.toFixed(3)}</td><td>${m.zeta.toFixed(3)}</td><td>${m.period ? m.period.toFixed(2) : "–"}</td><td>${m.t_half.toFixed(2)}</td></tr>`; }).join("");
+document.getElementById("trimnote").textContent = `Trim: V = ${D.trim.V.toFixed(2)} m/s at sea level, α = 0 (reference), δe = 0, thrust = ${D.trim.thrust_N.toFixed(0)} N. Eigenvalues from the numerically linearised nonlinear model.`;
+window.addEventListener("resize", draw);
+load(0);
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

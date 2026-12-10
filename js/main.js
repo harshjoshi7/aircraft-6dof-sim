@@ -1,0 +1,331 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { NAVION, LIMITS, AIRFRAME_POINTS, rk4, gearForces, aero, thrust, isa, dcm, eulerFromQuat, quatFromEuler, trimLevel, G0 } from "./physics.js";
+import { GeoFrame, curvatureDrop } from "./geo.js";
+import { Terrain } from "./terrain.js";
+import { Runway } from "./runway.js";
+import { AIRPORTS } from "./airports.js";
+import { SkySystem } from "./sky.js";
+import { buildNavion, animateNavion } from "./aircraft3d.js";
+import { Hud } from "./hud.js";
+import { PilotInput } from "./controls.js";
+
+const D2R = Math.PI / 180, DT = 1 / 240, KT = 0.514444;
+const $ = id => document.getElementById(id);
+
+// ------------------------------------------------------------------ renderer and scene
+const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+$("view").appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.3, 3.5e5);
+const sky = new SkySystem(scene, renderer);
+const plane = buildNavion(); scene.add(plane);
+const shadowTex = (() => { const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d"), r = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+  r.addColorStop(0, "rgba(0,0,0,1)"); r.addColorStop(0.55, "rgba(0,0,0,0.6)"); r.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = r; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: shadowTex, color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false, fog: false }));
+shadow.rotation.x = -Math.PI / 2; shadow.renderOrder = 11; scene.add(shadow);
+const hud = new Hud($("hud")); hud.resize();
+const input = new PilotInput(renderer.domElement);
+const orbit = new OrbitControls(camera, renderer.domElement); orbit.enabled = false; orbit.enableDamping = true;
+
+// ------------------------------------------------------------------ world state
+const S = {
+  ap: null, frame: null, terrain: null, runway: null, end: 0,
+  x: null, t: 0, acc: 0, paused: false, crashed: false, gearUp: false,
+  cam: "chase", camModes: ["chase", "cockpit", "tower", "orbit"], look: [0, 0],
+  wind: [0, 0, 0], gust: [0, 0, 0], turb: 0, contacts: [], airborneFor: 0, message: null, msgUntil: 0,
+  rec: [], recT: 0, lastV: 0, Vtrend: 0, showHud: true, diag: {}, nz: 1,
+};
+
+function groundHeight(N, E) {
+  const core = S.runway.core(N, E);
+  if (core !== null) return core;
+  const h = S.terrain.heightAt(N, E);
+  return h === null ? -1e4 : h;
+}
+const env = { ground: groundHeight, wind: null, gearUp: false };
+
+function setAirport(i) {
+  if (S.terrain) { S.terrain.dispose(); S.runway.dispose(scene); }
+  S.ap = AIRPORTS[i];
+  const mid = { lat: (S.ap.le.lat + S.ap.he.lat) / 2, lon: (S.ap.le.lon + S.ap.he.lon) / 2 };
+  S.frame = new GeoFrame(mid.lat, mid.lon);
+  S.runway = new Runway(S.ap, S.frame); S.runway.build(scene);
+  S.terrain = new Terrain(scene, S.frame, (N, E, h) => S.runway.flatten(N, E, h));
+  $("end").innerHTML = `<option value="0">Runway ${S.ap.le.id}</option><option value="1">Runway ${S.ap.he.id}</option>`;
+  $("end").value = String(S.end);
+  $("apnote").textContent = `${S.ap.name}: ${S.ap.note}. Runway ${S.ap.le.id}/${S.ap.he.id}, ${Math.round(S.runway.L)} m x ${Math.round(S.runway.W)} m, elevation ${Math.round(S.runway.hA)} m.`;
+  applySky(); applyClouds();
+  resetOnRunway();
+}
+
+function resetOnRunway() {
+  const th = S.runway.threshold(S.end);
+  S.x = [th.N, th.E, -(th.h + 1.08), 0, 0, 0, 0, 0, 0, ...quatFromEuler(0, 0, th.hdg)];
+  input.throttle = 0; input.trim = -2 * D2R; S.gearUp = false;
+  afterReset("Ready for take-off", `Runway ${S.end === 0 ? S.ap.le.id : S.ap.he.id}: full throttle (+ or PageUp), rotate with S / Down arrow at about 55 kt`);
+}
+
+function resetOnApproach() {
+  // 3 nm final on a 3 deg glide path, trimmed level at 75 kt with the gear down
+  const aim = S.runway.aimPoint(S.end), hdg = S.end === 0 ? S.runway.hdg : S.runway.hdg + Math.PI;
+  const d = 5556, h = aim.h + d * Math.tan(3 * D2R) + 2;
+  const V = 75 * KT, tr = trimLevel(V, h, hdg);
+  S.x = tr.x.slice();
+  S.x[0] = aim.N - d * Math.cos(hdg); S.x[1] = aim.E - d * Math.sin(hdg); S.x[2] = -h;
+  // trim is solved in still air; add the steady wind so the airspeed starts at the trimmed value
+  const C = dcm(S.x), w = S.wind;
+  for (let i = 0; i < 3; i++) S.x[3 + i] += C[3 * i] * w[0] + C[3 * i + 1] * w[1] + C[3 * i + 2] * w[2];
+  S.gust = [0, 0, 0];
+  input.trim = tr.de; input.throttle = Math.min(1, tr.thrust / thrust(1, V, isa(h).rho)); S.gearUp = false;
+  afterReset("3 nm final, runway " + (S.end === 0 ? S.ap.le.id : S.ap.he.id), "Trimmed for level flight: reduce throttle to start down the glide path. PAPI on the left: two white, two red");
+}
+
+function afterReset(msg, sub) {
+  input.stick = [0, 0]; input.pedal = 0;
+  S.crashed = false; S.t = 0; S.acc = 0; S.rec = []; S.airborneFor = Math.hypot(S.x[3], S.x[4], S.x[5]) > 20 ? 10 : 0; S.contacts = [];
+  S.lastV = Math.hypot(S.x[3], S.x[4], S.x[5]);
+  flash(msg, sub, 6, "rgba(20,60,110,0.85)");
+  placeCameraBehind();
+}
+function flash(msg, sub, secs, color) { S.message = { msg, sub, color }; S.msgUntil = performance.now() + secs * 1000; }
+
+// ------------------------------------------------------------------ UI
+AIRPORTS.forEach((a, i) => $("airport").insertAdjacentHTML("beforeend", `<option value="${i}">${a.icao}: ${a.name}</option>`));
+$("airport").onchange = e => setAirport(+e.target.value);
+$("end").onchange = e => { S.end = +e.target.value; resetOnRunway(); };
+$("btnRunway").onclick = () => resetOnRunway();
+$("btnApproach").onclick = () => resetOnApproach();
+const doy = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 0)) / 864e5);
+function applySky() {
+  const hr = +$("time").value;
+  $("timeLbl").textContent = `${String(Math.floor(hr)).padStart(2, "0")}:${String(Math.round(hr % 1 * 60)).padStart(2, "0")}`;
+  sky.set(S.ap.le.lat, doy, hr);
+  S.terrain && S.terrain.setTint(sky.terrainTint);
+  S.runway.surfaceMat.color.copy(sky.terrainTint);
+  S.runway.setLightLevel(sky.night);
+}
+function applyClouds() { const c = +$("clouds").value; $("cloudLbl").textContent = `${Math.round(c * 100)} %`; sky.setClouds(c, S.runway.hA + 1400); }
+function applyWind() {
+  const spd = +$("wspd").value * KT, dir = +$("wdir").value * D2R;
+  $("windLbl").textContent = `${String(+$("wdir").value).padStart(3, "0")}° / ${$("wspd").value} kt`;
+  S.wind = [-spd * Math.cos(dir), -spd * Math.sin(dir), 0];       // wind FROM dir, NED velocity of the air
+  S.turb = +$("turb").value; $("turbLbl").textContent = ["none", "light", "moderate", "severe"][Math.round(S.turb * 3)];
+}
+$("time").oninput = applySky; $("clouds").oninput = applyClouds;
+["wspd", "wdir", "turb"].forEach(id => $(id).oninput = applyWind);
+document.querySelectorAll("[data-cam]").forEach(b => b.onclick = () => setCam(b.dataset.cam));
+$("btnHelp").onclick = () => $("help").classList.toggle("open");
+$("help").onclick = () => $("help").classList.remove("open");
+$("btnCsv").onclick = downloadCsv;
+$("panelToggle").onclick = () => $("panel").classList.toggle("collapsed");
+
+function setCam(m) {
+  S.cam = m; orbit.enabled = m === "orbit"; S.look = [0, 0];
+  document.querySelectorAll("[data-cam]").forEach(b => b.classList.toggle("on", b.dataset.cam === m));
+  camera.fov = 60; camera.updateProjectionMatrix();
+  if (m === "orbit") { const p = planePos(); orbit.target.copy(p); camera.position.copy(p).add(new THREE.Vector3(12, 5, 12)); }
+  if (m === "chase") placeCameraBehind();
+}
+let drag = null;
+renderer.domElement.addEventListener("pointerdown", e => { if (S.cam === "cockpit" || S.cam === "chase") drag = [e.clientX, e.clientY, ...S.look]; });
+addEventListener("pointerup", () => drag = null);
+addEventListener("pointermove", e => { if (drag) S.look = [drag[2] - (e.clientX - drag[0]) * 0.004, Math.max(-1.2, Math.min(1.2, drag[3] - (e.clientY - drag[1]) * 0.004))]; });
+addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); hud.resize(); });
+
+function downloadCsv() {
+  const cols = ["t", "N", "E", "h_msl", "V", "alpha_deg", "beta_deg", "phi_deg", "theta_deg", "psi_deg", "p_dps", "q_dps", "r_dps", "nz", "de_deg", "da_deg", "dr_deg", "throttle", "thrust_N"];
+  const txt = [cols.join(","), ...S.rec.map(r => cols.map(c => +r[c].toFixed(5)).join(","))].join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type: "text/csv" }));
+  a.download = `navion_${S.ap.icao}_${new Date().toISOString().slice(0, 19).replace(/:/g, "")}.csv`; a.click();
+}
+
+// ------------------------------------------------------------------ simulation step
+function controls() {
+  return {
+    de: Math.max(-LIMITS.de * D2R, Math.min(LIMITS.de * D2R, input.trim - input.stick[1] * LIMITS.de * D2R)),
+    da: -input.stick[0] * LIMITS.da * D2R,
+    dr: -input.pedal * LIMITS.dr * D2R,
+    brake: input.brake,
+    thrust: 0,
+  };
+}
+function gaussian() { return Math.sqrt(-2 * Math.log(Math.random() + 1e-12)) * Math.cos(2 * Math.PI * Math.random()); }
+
+function step(c) {
+  // turbulence: first-order Gauss-Markov gusts (tau 2 s), sigma 0-4 m/s; weaker near the ground
+  const agl = -S.x[2] - groundHeight(S.x[0], S.x[1]);
+  const sig = S.turb * 4 * Math.min(1, Math.max(0.2, agl / 300)), tau = 2;
+  for (let i = 0; i < 3; i++) S.gust[i] += -S.gust[i] / tau * DT + sig * (i === 2 ? 0.6 : 1) * Math.sqrt(2 * DT / tau) * gaussian();
+  const shear = Math.min(1, Math.max(0.35, Math.log(Math.max(agl, 0.5) / 0.05) / Math.log(300 / 0.05)));  // log wind profile
+  env.wind = [S.wind[0] * shear + S.gust[0], S.wind[1] * shear + S.gust[1], S.gust[2]];
+  env.gearUp = S.gearUp;
+  const V = airspeed();
+  c.thrust = thrust(input.throttle, V, isa(-S.x[2]).rho);
+  S.x = rk4(S.x, c, env, DT);
+  S.t += DT;
+}
+function airspeed() {
+  const C = dcm(S.x), w = env.wind || [0, 0, 0];
+  const wb = [C[0] * w[0] + C[1] * w[1] + C[2] * w[2], C[3] * w[0] + C[4] * w[1] + C[5] * w[2], C[6] * w[0] + C[7] * w[1] + C[8] * w[2]];
+  return Math.hypot(S.x[3] - wb[0], S.x[4] - wb[1], S.x[5] - wb[2]);
+}
+
+function checkGround(c) {
+  const C = dcm(S.x);
+  const toNed = r => [C[0] * r[0] + C[3] * r[1] + C[6] * r[2], C[1] * r[0] + C[4] * r[1] + C[7] * r[2], C[2] * r[0] + C[5] * r[1] + C[8] * r[2]];
+  const pts = S.gearUp ? [...AIRFRAME_POINTS, [1.0, 0, 0.72], [-1.5, 0, 0.62]] : AIRFRAME_POINTS;
+  for (const r of pts) {
+    const p = toNed(r), N = S.x[0] + p[0], E = S.x[1] + p[1], h = -(S.x[2] + p[2]);
+    if (h < groundHeight(N, E) - 0.05) return crash(S.gearUp ? "Belly landing: gear was up" : "Airframe struck the ground");
+  }
+  const g = gearForces(S.x, c, env);
+  S.contacts = g.contacts;
+  if (g.contacts.length) {
+    const vUp = Math.min(...g.contacts.map(k => k.vUp));
+    if (vUp < -3.6) return crash(`Hard landing: ${Math.round(-vUp * 196.85)} ft/min at touchdown (gear limit ~700)`);
+    if (S.airborneFor > 3) touchdownReport(-vUp);
+    S.airborneFor = 0;
+  } else S.airborneFor += 1 / 60;
+}
+function crash(why) {
+  S.crashed = true;
+  flash("CRASH", why + ". Press R to reset on the runway or Y for a 3 nm final.", 1e6, "rgba(170,25,25,0.9)");
+}
+function touchdownReport(sink) {
+  const aim = S.runway.aimPoint(S.end), loc = S.runway.local(S.x[0], S.x[1]), aimLoc = S.runway.local(aim.N, aim.E);
+  const dir = S.end === 0 ? 1 : -1, along = (loc.s - aimLoc.s) * dir, cross = loc.c * dir;
+  const onRunway = loc.s > 0 && loc.s < S.runway.L && Math.abs(loc.c) < S.runway.W / 2;
+  const fpm = Math.round(sink * 196.85);
+  const grade = !onRunway ? "off the runway" : fpm < 200 ? "smooth" : fpm < 400 ? "firm" : "hard";
+  flash(`Touchdown: ${fpm} ft/min (${grade})`, `${Math.abs(along).toFixed(0)} m ${along >= 0 ? "past" : "short of"} the aiming point, ${Math.abs(cross).toFixed(1)} m ${cross >= 0 ? "right" : "left"} of centreline, ${Math.round(airspeed() / KT)} kt`, 8, onRunway ? "rgba(20,110,60,0.88)" : "rgba(170,90,10,0.9)");
+}
+
+// ------------------------------------------------------------------ rendering helpers
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3();
+function planePos(out = new THREE.Vector3()) {
+  return out.set(S.x[1], -S.x[2] - curvatureDrop(S.x[0], S.x[1]), -S.x[0]);
+}
+function planeQuat(out = new THREE.Quaternion()) {
+  const C = dcm(S.x);
+  // M = P C^T, P maps NED to three.js (x = E, y = Up, z = -N)
+  _m.set(C[1], C[4], C[7], 0, -C[2], -C[5], -C[8], 0, -C[0], -C[3], -C[6], 0, 0, 0, 0, 1);
+  return out.setFromRotationMatrix(_m);
+}
+const camBody = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().set(0, 0, -1, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 1));
+function placeCameraBehind() {
+  if (!S.x) return;
+  const psi = eulerFromQuat(S.x)[2], p = planePos();
+  camera.position.set(p.x - Math.sin(psi) * 16, p.y + 4, p.z + Math.cos(psi) * 16);
+}
+function updateCamera(dt) {
+  const p = planePos(), q = planeQuat();
+  if (S.cam === "cockpit") {
+    camera.position.copy(new THREE.Vector3(1.0, -0.33, -0.82).applyQuaternion(q).add(p));
+    camera.quaternion.copy(q).multiply(camBody)
+      .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(S.look[1], S.look[0], 0, "YXZ")));
+  } else if (S.cam === "chase") {
+    const psi = eulerFromQuat(S.x)[2] + S.look[0];
+    const want = new THREE.Vector3(p.x - Math.sin(psi) * 16 * Math.cos(S.look[1]), p.y + 4 + 16 * Math.sin(-S.look[1]), p.z + Math.cos(psi) * 16 * Math.cos(S.look[1]));
+    const k = 1 - Math.exp(-dt * 5);
+    camera.position.lerp(want, k);
+    const gh = groundHeight(-camera.position.z, camera.position.x) - curvatureDrop(-camera.position.z, camera.position.x);
+    camera.position.y = Math.max(camera.position.y, gh + 1.5);
+    camera.lookAt(p.x, p.y + 1, p.z);
+  } else if (S.cam === "tower") {
+    const aim = S.runway.aimPoint(S.end), side = S.runway.point(S.runway.local(aim.N, aim.E).s, (S.end === 0 ? 1 : -1) * (S.runway.W / 2 + 140));
+    camera.position.set(side.E, aim.h + 22 - curvatureDrop(side.N, side.E), -side.N);
+    camera.lookAt(p);
+    const d = camera.position.distanceTo(p);
+    camera.fov = Math.max(1.5, Math.min(60, 2 * Math.atan(14 / d) / D2R)); camera.updateProjectionMatrix();
+  } else if (S.cam === "orbit") {
+    const delta = p.clone().sub(orbit.target);
+    orbit.target.copy(p); camera.position.add(delta); orbit.update();
+  }
+}
+
+// ------------------------------------------------------------------ main loop
+let last = performance.now(), tileTimer = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dtReal = Math.min(0.1, (now - last) / 1000); last = now;
+  for (const ev of input.update(dtReal)) {
+    if (ev === "camera") setCam(S.camModes[(S.camModes.indexOf(S.cam) + 1) % S.camModes.length]);
+    if (ev === "pause") S.paused = !S.paused;
+    if (ev === "reset") resetOnRunway();
+    if (ev === "approach") resetOnApproach();
+    if (ev === "gear" && -S.x[2] - groundHeight(S.x[0], S.x[1]) > 3) { S.gearUp = !S.gearUp; flash(S.gearUp ? "Gear up" : "Gear down", "", 2, "rgba(20,60,110,0.85)"); }
+    if (ev === "help") $("help").classList.toggle("open");
+    if (ev === "hud") S.showHud = !S.showHud;
+    if (ev === "mouse") flash(input.mouseYoke ? "Mouse yoke ON" : "Mouse yoke off", input.mouseYoke ? "Stick follows the mouse pointer from the screen centre" : "", 2.5, "rgba(20,60,110,0.85)");
+  }
+  const c = controls();
+  if (!S.paused && !S.crashed) {
+    S.acc += dtReal;
+    let n = 0;
+    while (S.acc >= DT && n < 40) { step(c); S.acc -= DT; n++; }
+    checkGround(c);
+    if (!S.x.every(Number.isFinite)) crash("Numerical failure");
+  }
+  // telemetry and derived values
+  const a = aero(S.x, { ...c, thrust: thrust(input.throttle, airspeed(), isa(-S.x[2]).rho) }, 0, env);
+  const [phi, theta, psi] = eulerFromQuat(S.x);
+  const C = dcm(S.x), vN = [C[0] * S.x[3] + C[3] * S.x[4] + C[6] * S.x[5], C[1] * S.x[3] + C[4] * S.x[4] + C[7] * S.x[5], C[2] * S.x[3] + C[5] * S.x[4] + C[8] * S.x[5]];
+  const gnd = gearForces(S.x, c, env);
+  const nz = -(a.F[2] + gnd.F[2]) / NAVION.W;
+  S.Vtrend += ((a.diag.V - S.lastV) / Math.max(dtReal, 1e-3) * 10 - S.Vtrend) * Math.min(1, dtReal * 2); S.lastV = a.diag.V;
+  const gh = groundHeight(S.x[0], S.x[1]);
+  if (!S.paused && !S.crashed) {
+    S.recT += dtReal;
+    if (S.recT >= 0.05 && S.rec.length < 72000) {
+      S.recT = 0;
+      S.rec.push({ t: S.t, N: S.x[0], E: S.x[1], h_msl: -S.x[2], V: a.diag.V, alpha_deg: a.diag.alpha / D2R, beta_deg: a.diag.beta / D2R,
+        phi_deg: phi / D2R, theta_deg: theta / D2R, psi_deg: psi / D2R, p_dps: S.x[6] / D2R, q_dps: S.x[7] / D2R, r_dps: S.x[8] / D2R,
+        nz, de_deg: c.de / D2R, da_deg: c.da / D2R, dr_deg: c.dr / D2R, throttle: input.throttle, thrust_N: a.diag.T });
+    }
+  }
+  // scene
+  planePos(plane.position); planeQuat(plane.quaternion);
+  animateNavion(plane, c, input.throttle, S.paused || S.crashed ? 0 : dtReal, S.contacts, S.gearUp);
+  plane.userData.parts.disc.material.opacity *= S.cam === "cockpit" ? 0.15 : 1;
+  plane.userData.parts.canopy.visible = S.cam !== "cockpit";
+  const sh = Math.max(0, -S.x[2] - gh);
+  shadow.position.set(S.x[1], gh - curvatureDrop(S.x[0], S.x[1]) + 0.12, -S.x[0]);
+  shadow.scale.set(5.0, 3.4, 1); shadow.rotation.z = -psi + Math.PI / 2;
+  shadow.material.opacity = 0.38 * Math.max(0, 1 - sh / 80) * (0.3 + 0.7 * (1 - sky.night));
+  sky.follow(plane.position);
+  S.runway.updatePapi(S.x[0], S.x[1], -S.x[2] + 0.8);
+  updateCamera(dtReal);
+  tileTimer += dtReal;
+  if (tileTimer > 0.15) {
+    tileTimer = 0;
+    const cN = -camera.position.z, cE = camera.position.x;
+    S.terrain.update(cN, cE, Math.max(1, camera.position.y + curvatureDrop(cN, cE) - groundHeight(cN, cE)));
+    $("tiles").textContent = `${S.terrain.stats.loaded} tiles loaded${S.terrain.queue.length ? `, ${S.terrain.queue.length} queued` : ""}`;
+  }
+  renderer.render(scene, camera);
+  // HUD
+  const msg = S.message && performance.now() < S.msgUntil ? S.message : null;
+  const linLimit = a.diag.alpha > 12 * D2R && !gnd.contacts.length;
+  const Vlim = Math.sqrt(2 * NAVION.W / (a.diag.rho * NAVION.S * (NAVION.CL0 + NAVION.CLa * 12 * D2R)));
+  hud.draw({
+    show: S.showHud, phi, theta, psi, V: a.diag.V, Vtrend: S.Vtrend, hMSL: -S.x[2], agl: -S.x[2] - gh,
+    vs: -vN[2], fpa: a.diag.V > 5 ? Math.atan2(-vN[2], Math.hypot(vN[0], vN[1])) : NaN,
+    alpha: a.diag.V > 10 ? a.diag.alpha : NaN, beta: a.diag.V > 10 ? a.diag.beta : NaN, nz, throttle: input.throttle, trim: input.trim, brake: input.brake, gearUp: S.gearUp,
+    stick: input.stick, pedal: input.pedal, speedBugs: [[Vlim / KT, "#ffb000"]],
+    message: msg ? msg.msg : (S.paused ? "PAUSED" : null), submessage: msg ? msg.sub : (S.paused ? "Press P to continue" : null),
+    messageColor: msg ? msg.color : "rgba(20,60,110,0.85)",
+    warning: linLimit ? "α above 12°: outside the linear aero model's validity" : null,
+  });
+}
+
+// ------------------------------------------------------------------ start
+applyWind();
+setAirport(0);
+setCam("chase");
+requestAnimationFrame(frame);
+window.__sim = S; window.__input = input; window.__euler = () => eulerFromQuat(S.x);   // for automated checks
