@@ -25,6 +25,15 @@
 | Eigenvalue roll: numerical vs analytic (|d lambda|/|lambda|) | 8.46893e-16 | 0 | 8.47e-16 (abs) | 1.0e-05 | PASS | Analytic small-perturbation matrices, Nelson Ch. 4-5 / Etkin & Reid Ch. 4-5 (independent code path) |
 | Eigenvalue spiral: numerical vs analytic (|d lambda|/|lambda|) | 1.5222e-13 | 0 | 1.52e-13 (abs) | 1.0e-05 | PASS | Analytic small-perturbation matrices, Nelson Ch. 4-5 / Etkin & Reid Ch. 4-5 (independent code path) |
 | Elevator pulse 0.2 deg: nonlinear vs linear q(t), RMS / peak | 0.00140337 | 0 | 1.40e-03 (abs) | 1.0e-02 | PASS | Small-perturbation theory (linear model is the first-order limit) |
+| Ixz = 0.12 Ix, CL_adot = 1.7: longitudinal A, max |num - analytic| / max|A| | 1.52321e-11 | 0 | 1.52e-11 (abs) | 1.0e-06 | PASS | Analytic matrices with (1 - Z_wdot) scaling and primed (Ixz) derivatives, Etkin & Reid Sec. 4.9 / Nelson Ch. 4-5 |
+| Ixz = 0.12 Ix, CL_adot = 1.7: lateral A, max |num - analytic| / max|A| | 3.06145e-14 | 0 | 3.06e-14 (abs) | 1.0e-06 | PASS | Analytic matrices with (1 - Z_wdot) scaling and primed (Ixz) derivatives, Etkin & Reid Sec. 4.9 / Nelson Ch. 4-5 |
+| Ixz = 0.12 Ix, CL_adot = 1.7: elevator pulse 0.2 deg, q(t) RMS / peak | 0.00139979 | 0 | 1.40e-03 (abs) | 1.0e-02 | PASS | Small-perturbation theory (linear model is the first-order limit) |
+| Navion, V = 0: all derivative components finite (count of non-finite) | 0 | 0 | 0.00e+00 (abs) | 0.0e+00 | PASS | Zero airspeed: dynamic pressure is zero, so only gravity acts |
+| Navion, V = 0: w_dot = g [m/s^2] | 9.80665 | 9.80665 | 0.00e+00 (rel) | 1.0e-12 | PASS | Zero airspeed: dynamic pressure is zero, so only gravity acts |
+| Navion, u = w = 0, v = 3 m/s: non-finite components | 0 | 0 | 0.00e+00 (abs) | 0.0e+00 | PASS | alpha_dot taken as 0 when u = w = 0 |
+| synthetic Ixz, CL_adot, V = 0: all derivative components finite (count of non-finite) | 0 | 0 | 0.00e+00 (abs) | 0.0e+00 | PASS | Zero airspeed: dynamic pressure is zero, so only gravity acts |
+| synthetic Ixz, CL_adot, V = 0: w_dot = g [m/s^2] | 9.80665 | 9.80665 | 0.00e+00 (rel) | 1.0e-12 | PASS | Zero airspeed: dynamic pressure is zero, so only gravity acts |
+| synthetic Ixz, CL_adot, u = w = 0, v = 3 m/s: non-finite components | 0 | 0 | 0.00e+00 (abs) | 0.0e+00 | PASS | alpha_dot taken as 0 when u = w = 0 |
 | Short-period wn: exact vs approximation | 3.55516 | 3.58603 | 8.61e-03 (rel) | 3.0e-02 | PASS | Nelson Sec. 4.4 / 5.6 approximate formulas |
 | Short-period zeta: exact vs approximation | 0.69861 | 0.694578 | 5.80e-03 (rel) | 3.0e-02 | PASS | Nelson Sec. 4.4 / 5.6 approximate formulas |
 | Phugoid wn: exact vs Lanchester sqrt(2) g/u0 | 0.215599 | 0.259803 | 1.70e-01 (rel) | 2.5e-01 | PASS | Nelson Sec. 4.4 / 5.6 approximate formulas - Lanchester neglects pitch-stiffness coupling; known to over-predict |
@@ -47,8 +56,8 @@
 
 ## Dimensional derivatives (SI)
 
-| Xu | Xw | Xq | Zu | Zw | Zq | Mw | Mwd | Mq | Yv | Lv | Nv | Lp | Lr | Np | Nr |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| -0.044807 | 0.035846 | -0.10993 | -0.36742 | -2.0118 | -1.4791 | -0.16305 | -0.016938 | -2.0655 | -0.25271 | -0.29633 | 0.084409 | -8.3572 | 2.181 | -0.34796 | -0.75643 |
+| Xu | Xw | Xq | Xwd | Zu | Zw | Zq | Zwd | Mw | Mwd | Mq | Yv | Lv | Nv | Lp | Lr | Np | Nr |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| -0.044807 | 0.035846 | -0.10993 | 0 | -0.36742 | -2.0118 | -1.4791 | 0 | -0.16305 | -0.016938 | -2.0655 | -0.25271 | -0.29633 | 0.084409 | -8.3572 | 2.181 | -0.34796 | -0.75643 |
 
-**32 of 32 cases passed.**
+**41 of 41 cases passed.**

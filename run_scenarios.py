@@ -63,9 +63,11 @@ def main():
                          thrust_N=info["thrust"]), scenarios=[])
     A, _ = linearise(model, x_trim, ctrl_trim)
     md = identify_modes(*split_long_lat(A))
+    fin = lambda z: z if np.isfinite(z) else None          # JSON has no Infinity
     out["modes"] = {k: dict(re=v["lam"].real, im=v["lam"].imag, wn=v["wn"], zeta=v["zeta"],
-                            period=(v["period"] if np.isfinite(v["period"]) else None), t_half=v["t_half"])
-                    for k, v in md.items()}
+                            period=fin(v["period"]), t_half=fin(v["t_half"]),
+                            t_double=fin(v["t_double"]), stable=v["stable"])
+                    for k, v in md.items() if v is not None}
     for sc in SCENARIOS:
         def cfn(t, sc=sc):
             c = dict(ctrl_trim)

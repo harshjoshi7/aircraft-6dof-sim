@@ -282,7 +282,7 @@ function tick(ts) {
 // modes table
 const MODES = [["short_period", "Short period"], ["phugoid", "Phugoid"], ["dutch_roll", "Dutch roll"], ["roll", "Roll subsidence"], ["spiral", "Spiral"]];
 document.getElementById("modes").innerHTML = "<tr><th>Mode</th><th>λ [1/s]</th><th>ω<sub>n</sub> [rad/s]</th><th>ζ</th><th>Period [s]</th><th>t<sub>½</sub> [s]</th></tr>" +
-  MODES.map(([k, n]) => { const m = D.modes[k]; return `<tr><td>${n}</td><td>${m.re.toFixed(4)}${Math.abs(m.im) > 1e-9 ? " ± " + m.im.toFixed(4) + "j" : ""}</td><td>${m.wn.toFixed(3)}</td><td>${m.zeta.toFixed(3)}</td><td>${m.period ? m.period.toFixed(2) : "–"}</td><td>${m.t_half.toFixed(2)}</td></tr>`; }).join("");
+  MODES.map(([k, n]) => { const m = D.modes[k]; return `<tr><td>${n}</td><td>${m.re.toFixed(4)}${Math.abs(m.im) > 1e-9 ? " ± " + m.im.toFixed(4) + "j" : ""}</td><td>${m.wn.toFixed(3)}</td><td>${m.zeta.toFixed(3)}</td><td>${m.period ? m.period.toFixed(2) : "–"}</td><td>${m.t_half != null ? m.t_half.toFixed(2) : (m.t_double != null ? "doubles in " + m.t_double.toFixed(2) : "–")}</td></tr>`; }).join("");
 document.getElementById("trimnote").textContent = `Trim: V = ${D.trim.V.toFixed(2)} m/s at sea level, α = 0 (reference), δe = 0, thrust = ${D.trim.thrust_N.toFixed(0)} N. Eigenvalues from the numerically linearised nonlinear model.`;
 window.addEventListener("resize", draw);
 load(0);

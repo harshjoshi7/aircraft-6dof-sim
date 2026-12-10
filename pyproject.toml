@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sixdof"
+version = "1.1.0"
+description = "Nonlinear 6-DOF flight model of the North American Navion, verified against exact solutions and an independent textbook linear model"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Harsh Joshi" }]
+dependencies = ["numpy>=2.0", "scipy>=1.11", "matplotlib>=3.8"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["sixdof"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

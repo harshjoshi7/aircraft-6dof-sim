@@ -36,7 +36,7 @@ export class Terrain {
     this.scene = scene; this.frame = frame; this.filter = heightFilter; // filter(N, E, h) -> h
     this.group = new THREE.Group(); scene.add(this.group);
     this.tiles = new Map(); this.elev = new Map();
-    this.queue = []; this.active = 0; this.frameNo = 0;
+    this.queue = []; this.active = 0; this.frameNo = 0; this.disposed = false;
     this.tint = new THREE.Color(1, 1, 1);
     this.texLoader = new THREE.TextureLoader(); this.texLoader.setCrossOrigin("anonymous");
     // elevMissing: tiles built with no elevation at any zoom (not drawn, retried later);
@@ -110,6 +110,7 @@ export class Terrain {
     t.state = "loading";
     const texP = new Promise(res => this.texLoader.load(IMG_URL(t.z, t.x, t.y), res, undefined, () => res(null)));
     const [src, tex] = await Promise.all([this.elevationFor(t), texP]);
+    if (this.disposed) { tex?.dispose(); return; }          // airport switched while loading
     if (!src) {
       // No elevation at any usable zoom: do not invent a flat surface. Leave the tile undrawn
       // (its parent, if any, stays visible and supplies heights) and retry later.
@@ -204,14 +205,20 @@ export class Terrain {
     this.roots.forEach(visit);
     this.stats.visible = vis;
     this.pump();
-    // evict tiles unused for a while
+    // evict tiles unused for a while (a tile still loading is kept until its load finishes)
     if (this.tiles.size > 900) {
+      let dropped = false;
       for (const [k, t] of this.tiles) {
-        if (this.frameNo - t.lastUsed > 600 && t.z > ROOT_Z) {
-          if (t.mesh) { t.mesh.geometry.dispose(); t.mesh.material.map?.dispose(); t.mesh.material.dispose(); this.group.remove(t.mesh); }
-          if (t.state !== "loading") this.tiles.delete(k);
+        if (this.frameNo - t.lastUsed > 600 && t.z > ROOT_Z && t.state !== "loading") {
+          if (t.state === "ready") this.stats.loaded--;
+          if (t.state === "queued") dropped = true;
+          if (t.elevCoarse) this.stats.elevCoarse--;
+          if (t.state === "failed" && t.retryAt) this.stats.elevMissing = Math.max(0, this.stats.elevMissing - 1);
+          this.dropMesh(t); t.state = "evicted";
+          this.tiles.delete(k);
         }
       }
+      if (dropped) this.queue = this.queue.filter(t => t.state === "queued");
     }
   }
   // ---------------------------------------------------------------- height query (rendered surface)
@@ -248,7 +255,8 @@ export class Terrain {
   }
   setTint(c) { this.tint.copy(c); }
   dispose() {
-    for (const t of this.tiles.values()) if (t.mesh) { t.mesh.geometry.dispose(); t.mesh.material.map?.dispose(); t.mesh.material.dispose(); }
+    this.disposed = true;                                    // in-flight loads see this and abort
+    for (const t of this.tiles.values()) this.dropMesh(t);
     this.scene.remove(this.group); this.tiles.clear(); this.queue = [];
   }
 }

@@ -183,13 +183,21 @@ function rigidBody(x, F, M) {
 export function derivative(x, ctrl, env) {
   const ext = gearForces(x, ctrl, env);
   let u = x[3], w = x[5];
-  if (env && env.wind) { const wb = mulC(dcm(x), env.wind); u -= wb[0]; w -= wb[2]; }
+  // Air-relative velocity v_air = v - w_b with w_b = C w_ned. For a steady wind, w_b changes
+  // only because the body rotates: d(w_b)/dt = -omega x w_b, so v_air_dot = v_dot + omega x w_b.
+  // alpha_dot is formed from the air-relative u_dot, w_dot (no change when there is no wind).
+  let owb = null;
+  if (env && env.wind) {
+    const wb = mulC(dcm(x), env.wind); u -= wb[0]; w -= wb[2];
+    owb = cross([x[6], x[7], x[8]], wb);
+  }
   let adot = 0;
   for (let i = 0; i < 20; i++) {
     const a = aero(x, ctrl, adot, env);
     const F = [a.F[0] + ext.F[0], a.F[1] + ext.F[1], a.F[2] + ext.F[2]];
     const xd = rigidBody(x, F, a.M);
-    const nw = (u * xd[5] - w * xd[3]) / Math.max(u * u + w * w, 25);
+    const ud = owb ? xd[3] + owb[0] : xd[3], wd = owb ? xd[5] + owb[2] : xd[5];
+    const nw = (u * wd - w * ud) / Math.max(u * u + w * w, 25);
     const done = Math.abs(nw - adot) < 1e-12 || NAVION.CLadot === 0;
     adot = nw;
     if (done) break;

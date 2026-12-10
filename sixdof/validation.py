@@ -1,4 +1,6 @@
 """Verification and validation cases (used by validate.py and tests/)."""
+from dataclasses import replace
+
 import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.linalg import expm
@@ -136,26 +138,35 @@ def trim_and_linear_model():
     return out
 
 
-def elevator_pulse_responses(de_deg=0.2, t_end=20.0):
-    """Small elevator pulse: nonlinear 6-DOF q(t) and the linear model's exact response."""
-    ac = NAVION
+def elevator_pulse_responses(de_deg=0.2, t_end=20.0, ac=NAVION):
+    """Small elevator pulse: nonlinear 6-DOF q(t) and the linear model's exact response.
+
+    The pulse ends at t_on = 1 s. The nonlinear model is integrated in two segments,
+    [0, t_on] with the elevator deflected and [t_on, t_end] with it returned, restarting
+    DOP853 at t_on, so no adaptive step straddles the input discontinuity."""
     rho, V = reference_condition(ac)
     model = AircraftModel(ac)
     x, ctrl, _ = trim_level(model, V)
-    de_amp, t_on = np.radians(de_deg), 1.0
-
-    def cfn(t):
-        c = dict(ctrl)
-        c["de"] = ctrl["de"] + (de_amp if t < t_on else 0.0)
-        return c
-    t, X = simulate(model, x, cfn, t_end, dt_out=0.01)
+    de_amp, t_on, dt_out = np.radians(de_deg), 1.0, 0.01
+    t = np.arange(0.0, t_end + 1e-9, dt_out)
+    X = np.empty((len(t), 13))
+    x_seg = x
+    for t0, t1, de in ((0.0, t_on, ctrl["de"] + de_amp), (t_on, t_end, ctrl["de"])):
+        c = dict(ctrl, de=de)
+        sel = (t >= t0 - 1e-9) & (t <= t1 + 1e-9)
+        sol = solve_ivp(lambda tt, xx: model.derivative(tt, xx, c), (t0, t1), x_seg, method="DOP853",
+                        t_eval=t[sel], rtol=1e-9, atol=1e-9, max_step=0.05)
+        if not sol.success:
+            raise RuntimeError(sol.message)
+        X[sel] = sol.y.T
+        x_seg = sol.y[:, -1]                     # state at t1 (t1 is on the output grid)
     q_nl = X[:, 7]
     Alon, _, d = analytic_matrices(ac, rho, V)
     Q = d["Q"]
-    Zde = -ac.CLde * Q * ac.S / ac.m
+    Zde = -ac.CLde * Q * ac.S / ac.m / (1.0 - d["Zwd"])          # w_dot row, (1 - Z_wdot) scaled
     Mde = ac.Cmde * Q * ac.S * ac.c / ac.Iy
     Xde = -2 * ac.K_polar * ac.CL0 * ac.CLde * Q * ac.S / ac.m
-    B = np.array([Xde, Zde, Mde + d["Mwd"] * Zde, 0.0])
+    B = np.array([Xde + d["Xwd"] * Zde, Zde, Mde + d["Mwd"] * Zde, 0.0])
     # exact discretisation of the piecewise-constant input
     dt = t[1] - t[0]
     n = len(A_ := Alon)
@@ -178,6 +189,59 @@ def nonlinear_vs_linear_response():
     rms = np.sqrt(np.mean((q_nl - q_lin) ** 2)) / np.max(np.abs(q_lin))
     return [_case("Elevator pulse 0.2 deg: nonlinear vs linear q(t), RMS / peak", rms, 0.0, 0.01,
                   "Small-perturbation theory (linear model is the first-order limit)", "abs")]
+
+
+def generalised_aircraft():
+    """Navion copy with a product of inertia and an alpha-dot lift derivative, values of the
+    order typical of light aircraft (synthetic, for verification only)."""
+    return replace(NAVION, name="Navion, synthetic Ixz and CL_alpha_dot", Ixz=0.12 * NAVION.Ix, CLadot=1.7)
+
+
+def generalised_linear_model():
+    """Analytic matrices with Ixz != 0 and CL_alpha_dot != 0 vs the numerical Jacobian of
+    the full nonlinear model, plus the linear vs nonlinear elevator-pulse response."""
+    ac = generalised_aircraft()
+    rho, V = reference_condition(ac)
+    model = AircraftModel(ac)
+    x, ctrl, _ = trim_level(model, V)
+    A, _ = linearise(model, x, ctrl)
+    Alon_n, Alat_n = split_long_lat(A)
+    Alon_a, Alat_a, _ = analytic_matrices(ac, rho, V)
+    src = ("Analytic matrices with (1 - Z_wdot) scaling and primed (Ixz) derivatives, "
+           "Etkin & Reid Sec. 4.9 / Nelson Ch. 4-5")
+    t, q_nl, q_lin = elevator_pulse_responses(0.2, 20.0, ac)
+    rms = np.sqrt(np.mean((q_nl - q_lin) ** 2)) / np.max(np.abs(q_lin))
+    return [
+        _case("Ixz = 0.12 Ix, CL_adot = 1.7: longitudinal A, max |num - analytic| / max|A|",
+              np.max(np.abs(Alon_n - Alon_a)) / np.max(np.abs(Alon_a)), 0.0, 1e-6, src, "abs"),
+        _case("Ixz = 0.12 Ix, CL_adot = 1.7: lateral A, max |num - analytic| / max|A|",
+              np.max(np.abs(Alat_n - Alat_a)) / np.max(np.abs(Alat_a)), 0.0, 1e-6, src, "abs"),
+        _case("Ixz = 0.12 Ix, CL_adot = 1.7: elevator pulse 0.2 deg, q(t) RMS / peak", rms, 0.0, 0.01,
+              "Small-perturbation theory (linear model is the first-order limit)", "abs"),
+    ]
+
+
+def standstill_derivative():
+    """Zero airspeed (parked) and pure sideways motion: derivative must be finite, with no
+    aerodynamic force (only gravity) at V = 0."""
+    out = []
+    for name, ac in (("Navion", NAVION), ("synthetic Ixz, CL_adot", generalised_aircraft())):
+        model = AircraftModel(ac)
+        ctrl = dict(de=0.0, da=0.0, dr=0.0, thrust=0.0)
+        x = np.zeros(13)
+        x[9] = 1.0
+        xd0 = model.derivative(0.0, x, ctrl)
+        xs = x.copy()
+        xs[4] = 3.0                                  # u = w = 0, v = 3 m/s
+        xd1 = model.derivative(0.0, xs, ctrl)
+        s = "Zero airspeed: dynamic pressure is zero, so only gravity acts"
+        out += [_case(f"{name}, V = 0: all derivative components finite (count of non-finite)",
+                      float(np.sum(~np.isfinite(xd0))), 0.0, 0.0, s, "abs"),
+                _case(f"{name}, V = 0: w_dot = g [m/s^2]", xd0[5], G0, 1e-12, s),
+                _case(f"{name}, u = w = 0, v = 3 m/s: non-finite components",
+                      float(np.sum(~np.isfinite(xd1))), 0.0, 0.0,
+                      "alpha_dot taken as 0 when u = w = 0", "abs")]
+    return out
 
 
 def classical_approximation_checks():
@@ -217,7 +281,7 @@ def data_consistency():
 def all_cases():
     out = []
     for f in (torque_free_axisymmetric, torque_free_asymmetric, constant_rate_attitude, ballistic,
-              trim_and_linear_model, nonlinear_vs_linear_response, classical_approximation_checks,
-              data_consistency):
+              trim_and_linear_model, nonlinear_vs_linear_response, generalised_linear_model,
+              standstill_derivative, classical_approximation_checks, data_consistency):
         out += f()
     return out

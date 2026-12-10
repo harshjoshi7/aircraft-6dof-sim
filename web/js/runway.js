@@ -111,7 +111,22 @@ export class Runway {
     for (const p of this.papi) for (const u of p.units) u.sp.material.opacity = 0.8 + 0.2 * night;
     this.group.children.forEach(o => { if (o.isSprite && !this.papi.some(p => p.units.some(u => u.sp === o))) o.scale.setScalar(0.8 + 1.4 * night); });
   }
-  dispose(scene) { scene.remove(this.group); }
+  // Free GPU resources: the runway mesh geometry, the surface CanvasTexture and material, and
+  // every per-runway light/PAPI SpriteMaterial. The glow texture is shared by all runways
+  // (module cache) and the sprite geometry is shared by three.js, so neither is disposed.
+  dispose(scene) {
+    scene.remove(this.group);
+    const mats = new Set();
+    this.group.traverse(o => {
+      if (o.isMesh && o.geometry) o.geometry.dispose();
+      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => mats.add(m));
+    });
+    for (const m of mats) {
+      if (m.map && m.map !== _glow) m.map.dispose();
+      m.dispose();
+    }
+    this.papi = []; this.lightMats = [];
+  }
 }
 
 const smooth = x => x * x * (3 - 2 * x);

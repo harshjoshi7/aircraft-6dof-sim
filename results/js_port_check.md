@@ -25,10 +25,20 @@
 | elevator_doublet (dt 1/240 s (real-time step)): max airspeed error | 3.9759554e-7 | 0.0000000 | 3.98e-7 m/s | 0.001 | PASS |  |
 | elevator_doublet (dt 1/240 s (real-time step)): max height error | 0.0000023499008 | 0.0000000 | 2.35e-6 m | 0.05 | PASS |  |
 | elevator_doublet (dt 1/240 s (real-time step)): max horizontal position error | 0.0000037343769 | 0.0000000 | 3.73e-6 m | 0.5 | PASS |  |
+| aileron_pulse (dt 1/240 s (real-time step)): max attitude error | 0.0000024380699 | 0.0000000 | 2.44e-6 deg | 0.01 | PASS | phi, theta, psi vs Python CSV |
+| aileron_pulse (dt 1/240 s (real-time step)): max airspeed error | 1.4678035e-7 | 0.0000000 | 1.47e-7 m/s | 0.001 | PASS |  |
+| aileron_pulse (dt 1/240 s (real-time step)): max height error | 0.0000011220601 | 0.0000000 | 1.12e-6 m | 0.05 | PASS |  |
+| aileron_pulse (dt 1/240 s (real-time step)): max horizontal position error | 0.000058850700 | 0.0000000 | 5.89e-5 m | 0.5 | PASS |  |
+| rudder_doublet (dt 1/240 s (real-time step)): max attitude error | 1.2772366e-7 | 0.0000000 | 1.28e-7 deg | 0.01 | PASS | phi, theta, psi vs Python CSV |
+| rudder_doublet (dt 1/240 s (real-time step)): max airspeed error | 8.6013969e-9 | 0.0000000 | 8.60e-9 m/s | 0.001 | PASS |  |
+| rudder_doublet (dt 1/240 s (real-time step)): max height error | 7.7770825e-8 | 0.0000000 | 7.78e-8 m | 0.05 | PASS |  |
+| rudder_doublet (dt 1/240 s (real-time step)): max horizontal position error | 8.2367005e-8 | 0.0000000 | 8.24e-8 m | 0.5 | PASS |  |
 | bank_60_release (dt 1/240 s (real-time step)): max attitude error | 1.1577228e-9 | 0.0000000 | 1.16e-9 deg | 0.01 | PASS | phi, theta, psi vs Python CSV |
 | bank_60_release (dt 1/240 s (real-time step)): max airspeed error | 1.2292389e-11 | 0.0000000 | 1.23e-11 m/s | 0.001 | PASS |  |
 | bank_60_release (dt 1/240 s (real-time step)): max height error | 8.8164143e-11 | 0.0000000 | 8.82e-11 m | 0.05 | PASS |  |
 | bank_60_release (dt 1/240 s (real-time step)): max horizontal position error | 2.2270424e-9 | 0.0000000 | 2.23e-9 m | 0.5 | PASS |  |
+| Steady 15 m/s wind, 60 deg bank release, 60 s: attitude vs still air | 3.2155408e-11 | 0.0000000 | 3.22e-11 deg | 0.000001 | PASS | Galilean invariance |
+| Steady 15 m/s wind, 60 deg bank release, 60 s: air-relative velocity vs still air | 1.5744204e-11 | 0.0000000 | 1.57e-11 m/s | 0.000001 | PASS | Galilean invariance |
 | Parked: sum of strut loads = weight [N] | 12232.609 | 12232.609 | 1.12e-9 N | 1.2232609441966373 | PASS | after 20 s settling |
 | Parked: nose-wheel load = W a_main/(a_nose + a_main) [N] | 1822.8603 | 1822.8603 | 4.78e-7 N | 1.2232609441966373 | PASS | statics, settled pitch 0.73 deg |
 | Parked: left = right main load [N] | 5204.8746 | 5204.8746 | 0.00e+0 N | 0.001 | PASS |  |
@@ -38,4 +48,4 @@
 | Maximum level speed at sea level (information) | 65.55 m/s = 127 kt | - | - | - | INFO | assumed engine + Nelson polar |
 | Lift-off speed at alpha_ref = 12 deg (information) | 29.53 m/s = 57 kt | - | - | - | INFO | linear CL |
 
-**33 passed, 0 failed.**
+**43 passed, 0 failed.**

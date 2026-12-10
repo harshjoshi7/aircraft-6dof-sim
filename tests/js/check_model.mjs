@@ -2,7 +2,7 @@
 //   node tests/js/check_model.mjs        (exit code 1 on any failure)
 // Writes results/js_port_check.md.
 import fs from "node:fs";
-import { NAVION, trimLevel, rk4, quatFromEuler, eulerFromQuat, aero, gearForces, GEAR, thrust, isa, G0 } from "../../web/js/physics.js";
+import { NAVION, trimLevel, rk4, quatFromEuler, eulerFromQuat, aero, gearForces, GEAR, thrust, isa, G0, dcm as dcmOf } from "../../web/js/physics.js";
 
 const D2R = Math.PI / 180;
 const rows = [];
@@ -53,7 +53,6 @@ function fly(key, dt) {
 
 for (const [dt, label] of [[0.005, "dt 5 ms"], [1 / 240, "dt 1/240 s (real-time step)"]]) {
   for (const key of Object.keys(SC)) {
-    if (label.startsWith("dt 1/240") && key !== "bank_60_release" && key !== "elevator_doublet") continue;
     const py = readCsv(`results/${key}.csv`);
     const js = fly(key, dt);
     const stride = 0.05 / dt;
@@ -79,6 +78,32 @@ for (const [dt, label] of [[0.005, "dt 5 ms"], [1 / 240, "dt 1/240 s (real-time 
     check(`${key} (${label}): max height error`, eh, 0, tight ? 1e-3 : 5e-2, "m");
     check(`${key} (${label}): max horizontal position error`, eP, 0, tight ? 1e-2 : 0.5, "m");
   }
+}
+
+// 2b. steady uniform wind (Galilean invariance): attitude and air-relative velocity must not
+// depend on a steady wind. Needs alpha_dot from the air-relative accelerations
+// (v_air_dot = v_dot + omega x w_b); with inertial accelerations the Cm_alpha_dot moment differs.
+{
+  const wind = [-12, 9, 0];                                       // NED air velocity [m/s]
+  const runW = (useWind, n) => {
+    let x = tr.x.slice(); x.splice(9, 4, ...quatFromEuler(60 * D2R, tr.alpha, 0));
+    if (useWind) { const cb = dcmOf(x); for (let i = 0; i < 3; i++) x[3 + i] += cb[3 * i] * wind[0] + cb[3 * i + 1] * wind[1] + cb[3 * i + 2] * wind[2]; }
+    const env = useWind ? { wind } : null;
+    const hist = [];
+    for (let i = 0; i < n; i++) { x = rk4(x, tr.ctrl, env, 1 / 240); hist.push(x.slice()); }
+    return hist;
+  };
+  const n = 240 * 60, a0 = runW(false, n), a1 = runW(true, n);
+  let eAng = 0, eVa = 0;
+  for (let i = 0; i < n; i++) {
+    const e0 = eulerFromQuat(a0[i]), e1 = eulerFromQuat(a1[i]);
+    for (let k = 0; k < 3; k++) { let d = Math.abs(e0[k] - e1[k]) / D2R; if (d > 180) d = 360 - d; eAng = Math.max(eAng, d); }
+    const cb = dcmOf(a1[i]);
+    const va = [0, 1, 2].map(k => a1[i][3 + k] - (cb[3 * k] * wind[0] + cb[3 * k + 1] * wind[1] + cb[3 * k + 2] * wind[2]));
+    eVa = Math.max(eVa, Math.hypot(va[0] - a0[i][3], va[1] - a0[i][4], va[2] - a0[i][5]));
+  }
+  check("Steady 15 m/s wind, 60 deg bank release, 60 s: attitude vs still air", eAng, 0, 1e-6, "deg", "Galilean invariance");
+  check("Steady 15 m/s wind, 60 deg bank release, 60 s: air-relative velocity vs still air", eVa, 0, 1e-6, "m/s", "Galilean invariance");
 }
 
 // 3. landing gear statics: parked on level ground, engine off -> strut loads balance the weight

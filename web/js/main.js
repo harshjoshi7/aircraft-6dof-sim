@@ -38,14 +38,23 @@ const S = {
   x: null, t: 0, acc: 0, paused: false, crashed: false, gearUp: false,
   cam: "chase", camModes: ["chase", "cockpit", "tower", "orbit"], look: [0, 0],
   wind: [0, 0, 0], gust: [0, 0, 0], turb: 0, contacts: [], airborneFor: 0, message: null, msgUntil: 0,
-  rec: [], recT: 0, lastV: 0, Vtrend: 0, showHud: true, diag: {}, nz: 1,
+  rec: [], nextRecT: 0, td: null, lastV: 0, Vtrend: 0, showHud: true, diag: {}, nz: 1,
 };
 
-function groundHeight(N, E) {
+// Ground height [m MSL] where it is known (runway core or a loaded terrain tile), else null.
+function knownGround(N, E) {
   const core = S.runway.core(N, E);
-  if (core !== null) return core;
-  const h = S.terrain.heightAt(N, E);
+  return core !== null ? core : S.terrain.heightAt(N, E);
+}
+// Flight model: no surface is invented where terrain has not loaded (-1e4 m = no contact).
+function groundHeight(N, E) {
+  const h = knownGround(N, E);
   return h === null ? -1e4 : h;
+}
+// Camera, shadow and tile level of detail: fall back to the runway elevation, not -10 km.
+function displayGround(N, E) {
+  const h = knownGround(N, E);
+  return h === null ? S.runway.hA : h;
 }
 const env = { ground: groundHeight, wind: null, gearUp: false };
 
@@ -87,7 +96,7 @@ function resetOnApproach() {
 
 function afterReset(msg, sub) {
   input.stick = [0, 0]; input.pedal = 0;
-  S.crashed = false; S.t = 0; S.acc = 0; S.rec = []; S.airborneFor = Math.hypot(S.x[3], S.x[4], S.x[5]) > 20 ? 10 : 0; S.contacts = [];
+  S.crashed = false; S.t = 0; S.acc = 0; S.rec = []; S.nextRecT = 0; S.td = null; S.airborneFor = Math.hypot(S.x[3], S.x[4], S.x[5]) > 20 ? 10 : 0; S.contacts = [];
   S.lastV = Math.hypot(S.x[3], S.x[4], S.x[5]);
   flash(msg, sub, 6, "rgba(20,60,110,0.85)");
   placeCameraBehind();
@@ -158,7 +167,7 @@ function gaussian() { return Math.sqrt(-2 * Math.log(Math.random() + 1e-12)) * M
 
 function step(c) {
   // turbulence: first-order Gauss-Markov gusts (tau 2 s), sigma 0-4 m/s; weaker near the ground
-  const agl = -S.x[2] - groundHeight(S.x[0], S.x[1]);
+  const agl = -S.x[2] - displayGround(S.x[0], S.x[1]);    // turbulence and wind-shear height only
   const sig = S.turb * 4 * Math.min(1, Math.max(0.2, agl / 300)), tau = 2;
   for (let i = 0; i < 3; i++) S.gust[i] += -S.gust[i] / tau * DT + sig * (i === 2 ? 0.6 : 1) * Math.sqrt(2 * DT / tau) * gaussian();
   const shear = Math.min(1, Math.max(0.35, Math.log(Math.max(agl, 0.5) / 0.05) / Math.log(300 / 0.05)));  // log wind profile
@@ -166,8 +175,19 @@ function step(c) {
   env.gearUp = S.gearUp;
   const V = airspeed();
   c.thrust = thrust(input.throttle, V, isa(-S.x[2]).rho);
+  if (S.t >= S.nextRecT - 1e-9) { record(c); S.nextRecT += 0.05; }   // 20 Hz in simulation time
   S.x = rk4(S.x, c, env, DT);
   S.t += DT;
+  checkGround(c);
+}
+// One flight-recorder row for the current state (simulation time S.t).
+function record(c) {
+  if (S.rec.length >= 72000) return;
+  const a = aero(S.x, c, 0, env), g = gearForces(S.x, c, env);
+  const [phi, theta, psi] = eulerFromQuat(S.x);
+  S.rec.push({ t: S.t, N: S.x[0], E: S.x[1], h_msl: -S.x[2], V: a.diag.V, alpha_deg: a.diag.alpha / D2R, beta_deg: a.diag.beta / D2R,
+    phi_deg: phi / D2R, theta_deg: theta / D2R, psi_deg: psi / D2R, p_dps: S.x[6] / D2R, q_dps: S.x[7] / D2R, r_dps: S.x[8] / D2R,
+    nz: -(a.F[2] + g.F[2]) / NAVION.W, de_deg: c.de / D2R, da_deg: c.da / D2R, dr_deg: c.dr / D2R, throttle: input.throttle, thrust_N: a.diag.T });
 }
 function airspeed() {
   const C = dcm(S.x), w = env.wind || [0, 0, 0];
@@ -175,6 +195,11 @@ function airspeed() {
   return Math.hypot(S.x[3] - wb[0], S.x[4] - wb[1], S.x[5] - wb[2]);
 }
 
+// Evaluated every fixed DT = 1/240 s physics step, so crash detection and touchdown grading do
+// not depend on the display refresh rate. The touchdown sink rate is the peak downward speed of
+// the wheel(s) that touched first, over the first 0.25 s of contact after more than 3 s airborne
+// (a nose wheel slamming down afterwards still counts for the crash limit, not for the grade).
+const TD_WINDOW = 0.25;
 function checkGround(c) {
   const C = dcm(S.x);
   const toNed = r => [C[0] * r[0] + C[3] * r[1] + C[6] * r[2], C[1] * r[0] + C[4] * r[1] + C[7] * r[2], C[2] * r[0] + C[5] * r[1] + C[8] * r[2]];
@@ -188,9 +213,17 @@ function checkGround(c) {
   if (g.contacts.length) {
     const vUp = Math.min(...g.contacts.map(k => k.vUp));
     if (vUp < -3.6) return crash(`Hard landing: ${Math.round(-vUp * 196.85)} ft/min at touchdown (gear limit ~700)`);
-    if (S.airborneFor > 3) touchdownReport(-vUp);
+    if (S.airborneFor > 3 && !S.td) S.td = { peak: 0, t: 0, wheels: g.contacts.map(k => k.name) };
+    if (S.td) {
+      for (const k of g.contacts) if (S.td.wheels.includes(k.name)) S.td.peak = Math.max(S.td.peak, -k.vUp);
+      S.td.t += DT;
+      if (S.td.t >= TD_WINDOW) { touchdownReport(S.td.peak); S.td = null; }
+    }
     S.airborneFor = 0;
-  } else S.airborneFor += 1 / 60;
+  } else {
+    if (S.td) { touchdownReport(S.td.peak); S.td = null; }     // bounced before the window closed
+    S.airborneFor += DT;
+  }
 }
 function crash(why) {
   S.crashed = true;
@@ -233,7 +266,7 @@ function updateCamera(dt) {
     const want = new THREE.Vector3(p.x - Math.sin(psi) * 16 * Math.cos(S.look[1]), p.y + 4 + 16 * Math.sin(-S.look[1]), p.z + Math.cos(psi) * 16 * Math.cos(S.look[1]));
     const k = 1 - Math.exp(-dt * 5);
     camera.position.lerp(want, k);
-    const gh = groundHeight(-camera.position.z, camera.position.x) - curvatureDrop(-camera.position.z, camera.position.x);
+    const gh = displayGround(-camera.position.z, camera.position.x) - curvatureDrop(-camera.position.z, camera.position.x);
     camera.position.y = Math.max(camera.position.y, gh + 1.5);
     camera.lookAt(p.x, p.y + 1, p.z);
   } else if (S.cam === "tower") {
@@ -267,8 +300,7 @@ function frame(now) {
   if (!S.paused && !S.crashed) {
     S.acc += dtReal;
     let n = 0;
-    while (S.acc >= DT && n < 40) { step(c); S.acc -= DT; n++; }
-    checkGround(c);
+    while (S.acc >= DT && n < 40 && !S.crashed) { step(c); S.acc -= DT; n++; }   // stop at a crash
     if (!S.x.every(Number.isFinite)) crash("Numerical failure");
   }
   // telemetry and derived values
@@ -278,16 +310,8 @@ function frame(now) {
   const gnd = gearForces(S.x, c, env);
   const nz = -(a.F[2] + gnd.F[2]) / NAVION.W;
   S.Vtrend += ((a.diag.V - S.lastV) / Math.max(dtReal, 1e-3) * 10 - S.Vtrend) * Math.min(1, dtReal * 2); S.lastV = a.diag.V;
-  const gh = groundHeight(S.x[0], S.x[1]);
-  if (!S.paused && !S.crashed) {
-    S.recT += dtReal;
-    if (S.recT >= 0.05 && S.rec.length < 72000) {
-      S.recT = 0;
-      S.rec.push({ t: S.t, N: S.x[0], E: S.x[1], h_msl: -S.x[2], V: a.diag.V, alpha_deg: a.diag.alpha / D2R, beta_deg: a.diag.beta / D2R,
-        phi_deg: phi / D2R, theta_deg: theta / D2R, psi_deg: psi / D2R, p_dps: S.x[6] / D2R, q_dps: S.x[7] / D2R, r_dps: S.x[8] / D2R,
-        nz, de_deg: c.de / D2R, da_deg: c.da / D2R, dr_deg: c.dr / D2R, throttle: input.throttle, thrust_N: a.diag.T });
-    }
-  }
+  const kg = knownGround(S.x[0], S.x[1]);                 // null while the terrain below is not loaded
+  const gh = kg === null ? S.runway.hA : kg;
   // scene
   planePos(plane.position); planeQuat(plane.quaternion);
   animateNavion(plane, c, input.throttle, S.paused || S.crashed ? 0 : dtReal, S.contacts, S.gearUp);
@@ -304,7 +328,7 @@ function frame(now) {
   if (tileTimer > 0.15) {
     tileTimer = 0;
     const cN = -camera.position.z, cE = camera.position.x;
-    S.terrain.update(cN, cE, Math.max(1, camera.position.y + curvatureDrop(cN, cE) - groundHeight(cN, cE)));
+    S.terrain.update(cN, cE, Math.max(1, camera.position.y + curvatureDrop(cN, cE) - displayGround(cN, cE)));
     const ts = S.terrain.stats, problems = [];
     // Elevation service failing recently (and not since recovered): terrain heights may be missing.
     const elevDown = ts.lastElevFail > ts.lastElevOk && performance.now() - ts.lastElevFail < 30000;
@@ -322,7 +346,7 @@ function frame(now) {
   const linLimit = a.diag.alpha > 12 * D2R && !gnd.contacts.length;
   const Vlim = Math.sqrt(2 * NAVION.W / (a.diag.rho * NAVION.S * (NAVION.CL0 + NAVION.CLa * 12 * D2R)));
   hud.draw({
-    show: S.showHud, phi, theta, psi, V: a.diag.V, Vtrend: S.Vtrend, hMSL: -S.x[2], agl: -S.x[2] - gh,
+    show: S.showHud, phi, theta, psi, V: a.diag.V, Vtrend: S.Vtrend, hMSL: -S.x[2], agl: kg === null ? NaN : -S.x[2] - kg,
     vs: -vN[2], fpa: a.diag.V > 5 ? Math.atan2(-vN[2], Math.hypot(vN[0], vN[1])) : NaN,
     alpha: a.diag.V > 10 ? a.diag.alpha : NaN, beta: a.diag.V > 10 ? a.diag.beta : NaN, nz, throttle: input.throttle, trim: input.trim, brake: input.brake, gearUp: S.gearUp,
     stick: input.stick, pedal: input.pedal, speedBugs: [[Vlim / KT, "#ffb000"]],

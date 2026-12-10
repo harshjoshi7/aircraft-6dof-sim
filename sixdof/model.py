@@ -12,7 +12,7 @@ alpha and beta are measured from that reference (alpha_ref = 0, CL(0) = CL0).
   Cl = Clb b + Clp p^ + Clr r^ + Clda da + Cldr dr
   Cn = Cnb b + Cnp p^ + Cnr r^ + Cnda da + Cndr dr
 
-Lift and drag act in the stability (wind) frame and are rotated to body axes by alpha.
+Lift and drag act in the stability frame and are rotated to body axes by alpha.
 Thrust acts along body x, magnitude set by the throttle input [N].
 
 The alpha_dot terms make the equations implicit. Because CL_alpha_dot enters only the
@@ -20,6 +20,11 @@ Z-force, the derivative is evaluated in two passes: (1) translational accelerati
 with the alpha_dot lift term from the previous estimate (exact when CLadot = 0, as for
 the Navion; otherwise iterated to convergence), (2) alpha_dot from u_dot, w_dot, then
 moments.
+
+At zero airspeed the dynamic pressure is zero, so every aerodynamic force and moment
+vanishes; the hat-rate and sideslip normalisations then use a unit speed instead of V
+(and alpha_dot is taken as 0 when u = w = 0) so the derivative stays finite. At any
+nonzero airspeed the arithmetic is unchanged.
 """
 import numpy as np
 
@@ -45,12 +50,13 @@ class AircraftModel:
         u, v, w = x[3:6]
         p, q, r = x[6:9]
         V = np.sqrt(u * u + v * v + w * w)
+        Vn = V if V > 0.0 else 1.0          # normaliser; qbar = 0 makes the aero terms vanish at V = 0
         alpha = np.arctan2(w, u)
-        beta = np.arcsin(np.clip(v / V, -1, 1))
+        beta = np.arcsin(np.clip(v / Vn, -1, 1))
         rho = self.rho(-x[2])
         qbar = 0.5 * rho * V * V
-        ph, qh, rh = p * ac.b / (2 * V), q * ac.c / (2 * V), r * ac.b / (2 * V)
-        adh = adot * ac.c / (2 * V)
+        ph, qh, rh = p * ac.b / (2 * Vn), q * ac.c / (2 * Vn), r * ac.b / (2 * Vn)
+        adh = adot * ac.c / (2 * Vn)
         de, da, dr, T = ctrl["de"], ctrl["da"], ctrl["dr"], ctrl["thrust"]
         CL = ac.CL0 + ac.CLa * alpha + ac.CLq * qh + ac.CLadot * adh + ac.CLde * de
         CD = ac.CDp + ac.K_polar * CL ** 2
@@ -71,7 +77,8 @@ class AircraftModel:
             F, M, _ = self.aero(x, ctrl, adot)
             xd = rigid_body_derivative(x, F, M, self.ac.m, self.I, self.I_inv)
             udot, wdot = xd[3], xd[5]
-            new = (u * wdot - w * udot) / (u * u + w * w)
+            uw2 = u * u + w * w
+            new = (u * wdot - w * udot) / uw2 if uw2 > 0.0 else 0.0
             if abs(new - adot) < 1e-12 or self.ac.CLadot == 0.0:
                 adot = new
                 break

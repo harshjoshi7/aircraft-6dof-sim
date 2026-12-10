@@ -26,13 +26,18 @@ L += ["", f"## Navion modes at sea level, V = {V:.3f} m/s (trim CL = 0.41, thrus
       "|---|---|---|---|---|---|"]
 for k in ("short_period", "phugoid", "dutch_roll", "roll", "spiral"):
     e = m[k]
+    if e is None:
+        L.append(f"| {k.replace('_', ' ')} | (not present: mode split into real roots) | | | | |")
+        continue
     lam = e["lam"]
     per = f"{e['period']:.3f}" if np.isfinite(e["period"]) else "-"
     L.append(f"| {k.replace('_', ' ')} | {lam.real:.5f} {'+' if lam.imag >= 0 else '-'} {abs(lam.imag):.5f}j | "
-             f"{e['wn']:.4f} | {e['zeta']:.4f} | {per} | {e['t_half']:.3f} |")
+             f"{e['wn']:.4f} | {e['zeta']:.4f} | {per} | "
+             f"{e['t_half']:.3f}" + ("" if e["stable"] else f" (unstable: doubles in {e['t_double']:.3f} s)") + " |")
 _, _, d = analytic_matrices(NAVION, rho, V)
-L += ["", "## Dimensional derivatives (SI)", "", "| " + " | ".join(k for k in d if k not in ('Q', 'CD0')) + " |",
-      "|" + "---|" * (len(d) - 2), "| " + " | ".join(f"{d[k]:.5g}" for k in d if k not in ('Q', 'CD0')) + " |"]
+keys = [k for k in d if k not in ('Q', 'CD0')]
+L += ["", "## Dimensional derivatives (SI)", "", "| " + " | ".join(keys) + " |",
+      "|" + "---|" * len(keys), "| " + " | ".join(f"{d[k] + 0.0:.5g}" for k in keys) + " |"]
 # figure: nonlinear vs linear pitch-rate response for a small and a large elevator pulse
 import matplotlib
 matplotlib.use("Agg")

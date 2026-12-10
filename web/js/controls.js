@@ -3,6 +3,7 @@
 export class PilotInput {
   constructor(el) {
     this.keys = new Set();
+    this.keyOf = new Map();   // physical code -> character it produced (layout-aware throttle keys)
     this.stick = [0, 0];      // [roll right +, pull back +]
     this.pedal = 0;           // right pedal +
     this.throttle = 0;
@@ -13,11 +14,11 @@ export class PilotInput {
     addEventListener("keydown", e => {
       if (e.target.closest && e.target.closest("input, select, textarea")) return;
       if (!this.keys.has(e.code)) this.onPress(e.code);
-      this.keys.add(e.code);
+      this.keys.add(e.code); this.keyOf.set(e.code, e.key);
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "PageUp", "PageDown"].includes(e.code)) e.preventDefault();
     });
-    addEventListener("keyup", e => this.keys.delete(e.code));
-    addEventListener("blur", () => this.keys.clear());
+    addEventListener("keyup", e => { this.keys.delete(e.code); this.keyOf.delete(e.code); });
+    addEventListener("blur", () => { this.keys.clear(); this.keyOf.clear(); });
     el.addEventListener("mousemove", e => { this.mouse = [e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1]; });
   }
   onPress(code) {
@@ -28,9 +29,10 @@ export class PilotInput {
   update(dt) {
     const k = c => this.keys.has(c);
     const axis = (neg, pos) => (pos.some(k) ? 1 : 0) - (neg.some(k) ? 1 : 0);
-    // keyboard: deflection ramps in at 2.5 /s, re-centres at 4 /s
+    // keyboard: deflection ramps toward the key's direction at 1.4 /s (full travel in ~0.7 s);
+    // returning to centre, or reversing through zero, uses the faster 3 /s
     const ramp = (cur, tgt) => {
-      const rate = tgt === 0 ? 3 : 1.4;
+      const rate = tgt === 0 || tgt * cur < 0 ? 3 : 1.4;
       return cur + Math.max(-rate * dt, Math.min(rate * dt, tgt - cur));
     };
     const roll = axis(["ArrowLeft", "KeyA"], ["ArrowRight", "KeyD"]);
@@ -53,10 +55,16 @@ export class PilotInput {
       else this.stick = [ramp(this.stick[0], roll), ramp(this.stick[1], pitch)];
       this.pedal = ramp(this.pedal, yaw);
     }
-    if (k("Equal") || k("NumpadAdd") || k("PageUp")) this.throttle = Math.min(1, this.throttle + 0.45 * dt);
-    if (k("Minus") || k("NumpadSubtract") || k("PageDown")) this.throttle = Math.max(0, this.throttle - 0.45 * dt);
-    if (k("BracketLeft")) this.trim -= 2.5 * Math.PI / 180 * dt;      // nose-up trim (TE up)
-    if (k("BracketRight")) this.trim += 2.5 * Math.PI / 180 * dt;
+    // Throttle keys follow the character typed ("+"/"=" up, "-" down), so on ISO layouts where
+    // "+" sits on the physical ] key it is throttle, not nose-down trim. Trim uses the [ and ]
+    // positions only when they do not produce a throttle character.
+    const THR = ["+", "=", "-", "_"];
+    const ch = new Set(this.keyOf.values());
+    const trimKey = c => k(c) && !THR.includes(this.keyOf.get(c));
+    if (ch.has("+") || ch.has("=") || k("NumpadAdd") || k("PageUp")) this.throttle = Math.min(1, this.throttle + 0.45 * dt);
+    if (ch.has("-") || ch.has("_") || k("NumpadSubtract") || k("PageDown")) this.throttle = Math.max(0, this.throttle - 0.45 * dt);
+    if (trimKey("BracketLeft")) this.trim -= 2.5 * Math.PI / 180 * dt;      // nose-up trim (TE up)
+    if (trimKey("BracketRight")) this.trim += 2.5 * Math.PI / 180 * dt;
     this.trim = Math.max(-10 * Math.PI / 180, Math.min(10 * Math.PI / 180, this.trim));
     if (!gp || !this.brake) this.brake = k("KeyB") || k("Space") ? 1 : 0;
     const ev = this.events; this.events = []; return ev;

@@ -80,7 +80,18 @@ def analytic_matrices(ac, rho, u0):
     textbook small-perturbation equations (Nelson Ch. 4 Table 4.2 and Ch. 5 Table 5.1;
     Etkin & Reid Ch. 4-5) for straight level flight at theta0 = 0 with constant thrust
     (C_Tu = 0), C_Lu = C_Du = C_mu = 0 (low Mach). Independent of the nonlinear code path.
-    Longitudinal x = [du, dw, dq, dtheta]; lateral x = [dv, dp, dr, dphi]."""
+    Longitudinal x = [du, dw, dq, dtheta]; lateral x = [dv, dp, dr, dphi].
+
+    General in CL_alpha_dot and Ixz:
+      * CL_alpha_dot gives Z_wdot (and X_wdot through the parabolic polar), so the
+        w-equation is (1 - Z_wdot) w_dot = Z_u u + Z_w w + (u0 + Z_q) q; the X and M rows
+        add X_wdot w_dot and M_wdot w_dot with that w_dot (Nelson Sec. 4.2, Etkin & Reid 4.9).
+      * Ixz couples roll and yaw: the rolling- and yawing-moment derivatives are the primed
+        ones L' = (L + (Ixz/Ix) N) / (1 - Ixz^2/(Ix Iz)), N' = (N + (Ixz/Iz) L) / (1 - ...)
+        (Etkin & Reid Sec. 4.9; Nelson Sec. 5.2), i.e. the inverse of the coupled inertia
+        matrix with det = Ix Iz - Ixz^2.
+    With CL_alpha_dot = 0 and Ixz = 0 these reduce exactly (bit for bit) to the plain forms.
+    The returned derivs hold the primed L_*, N_* values (equal to unprimed when Ixz = 0)."""
     Q = 0.5 * rho * u0 ** 2
     S, c, b, m = ac.S, ac.c, ac.b, ac.m
     CL0 = ac.CL0
@@ -96,11 +107,15 @@ def analytic_matrices(ac, rho, u0):
     Mw = ac.Cma * Q * S * c / (u0 * ac.Iy)
     Mwd = ac.Cmadot * c / (2 * u0) * Q * S * c / (u0 * ac.Iy)
     Mq = ac.Cmq * c / (2 * u0) * Q * S * c / ac.Iy
+    # alpha_dot lift (and the drag it induces through CD = CDp + K CL^2); alpha_dot = w_dot/u0
+    Zwd = -ac.CLadot * c / (2 * u0) * Q * S / (m * u0)
+    Xwd = -2 * ac.K_polar * CL0 * ac.CLadot * c / (2 * u0) * Q * S / (m * u0)
     g = G0
+    Zrow = np.array([Zu, Zw, u0 + Zq, 0.0]) / (1.0 - Zwd)          # w_dot row
     Alon = np.array([
-        [Xu, Xw, Xq, -g],
-        [Zu, Zw, u0 + Zq, 0.0],
-        [Mwd * Zu, Mw + Mwd * Zw, Mq + Mwd * (u0 + Zq), 0.0],
+        np.array([Xu, Xw, Xq, -g]) + Xwd * Zrow,
+        Zrow,
+        np.array([0.0, Mw, Mq, 0.0]) + Mwd * Zrow,
         [0.0, 0.0, 1.0, 0.0],
     ])
     Yv = ac.CYb * Q * S / (m * u0)
@@ -110,20 +125,27 @@ def analytic_matrices(ac, rho, u0):
     Lr = ac.Clr * b / (2 * u0) * Q * S * b / ac.Ix
     Np = ac.Cnp * b / (2 * u0) * Q * S * b / ac.Iz
     Nr = ac.Cnr * b / (2 * u0) * Q * S * b / ac.Iz
+    # primed derivatives: coupled roll/yaw inertia (exactly the plain ones when Ixz = 0)
+    kx = 1.0 - ac.Ixz ** 2 / (ac.Ix * ac.Iz)
+    ex, ez = ac.Ixz / ac.Ix, ac.Ixz / ac.Iz
+    Lv, Nv = (Lv + ex * Nv) / kx, (Nv + ez * Lv) / kx
+    Lp, Np = (Lp + ex * Np) / kx, (Np + ez * Lp) / kx
+    Lr, Nr = (Lr + ex * Nr) / kx, (Nr + ez * Lr) / kx
     Alat = np.array([
         [Yv, 0.0, -u0, g],
         [Lv, Lp, Lr, 0.0],
         [Nv, Np, Nr, 0.0],
         [0.0, 1.0, 0.0, 0.0],
     ])
-    derivs = dict(Xu=Xu, Xw=Xw, Xq=Xq, Zu=Zu, Zw=Zw, Zq=Zq, Mw=Mw, Mwd=Mwd, Mq=Mq,
+    derivs = dict(Xu=Xu, Xw=Xw, Xq=Xq, Xwd=Xwd, Zu=Zu, Zw=Zw, Zq=Zq, Zwd=Zwd, Mw=Mw, Mwd=Mwd, Mq=Mq,
                   Yv=Yv, Lv=Lv, Nv=Nv, Lp=Lp, Lr=Lr, Np=Np, Nr=Nr, Q=Q, CD0=CD0)
     return Alon, Alat, derivs
 
 
 def classical_approximations(ac, d, u0):
     """Textbook mode approximations (Nelson Sec. 4.4 and 5.6; Etkin & Reid Ch. 6):
-    short period, Lanchester phugoid, roll subsidence, spiral, Dutch roll."""
+    short period, Lanchester phugoid, roll subsidence, spiral, Dutch roll.
+    Lateral formulas use the primed derivatives from analytic_matrices (Ixz included)."""
     Za, Ma, Mad = u0 * d["Zw"], u0 * d["Mw"], u0 * d["Mwd"]
     Mq = d["Mq"]
     wn_sp = np.sqrt(Za * Mq / u0 - Ma)
@@ -134,7 +156,7 @@ def classical_approximations(ac, d, u0):
     Lb, Nb = u0 * d["Lv"], u0 * d["Nv"]
     Yb = u0 * d["Yv"]
     # spiral: small-root approximation lambda = -E/D of the lateral quartic
-    # (Etkin & Reid, Dynamics of Flight, Ch. 6), with Ixz = 0, Yp = Yr = 0
+    # (Etkin & Reid, Dynamics of Flight, Ch. 6), with primed L, N derivatives, Yp = Yr = 0
     Np = d["Np"]
     lam_spiral = -(G0 / u0) * (Lb * d["Nr"] - d["Lr"] * Nb) / (Lb * Np - d["Lp"] * Nb)
     wn_dr = np.sqrt((Yb * d["Nr"] + u0 * Nb) / u0)
@@ -144,29 +166,51 @@ def classical_approximations(ac, d, u0):
 
 
 def modes(A):
-    """Eigenvalues with natural frequency, damping ratio, period, time to half/double."""
+    """Eigenvalues with natural frequency, damping ratio, period, time to half/double.
+
+    t_half = ln 2 / (-Re lambda) for stable roots (Re < 0); inf for neutral (Re = 0) and
+    unstable roots, which never halve. t_double = ln 2 / Re lambda for unstable roots, inf
+    otherwise. stable is True only for Re < 0."""
     out = []
     for lam in np.linalg.eigvals(A):
         if lam.imag < -1e-12:
             continue
         wn = abs(lam)
         zeta = -lam.real / wn if wn > 0 else np.nan
-        out.append(dict(lam=lam, wn=wn, zeta=zeta,
+        out.append(dict(lam=lam, wn=wn, zeta=zeta, stable=bool(lam.real < 0),
                         period=2 * np.pi / lam.imag if lam.imag > 1e-12 else np.inf,
-                        t_half=np.log(2) / -lam.real if lam.real < 0 else -np.log(2) / -lam.real))
+                        t_half=np.log(2) / -lam.real if lam.real < 0 else np.inf,
+                        t_double=np.log(2) / lam.real if lam.real > 0 else np.inf))
     return out
 
 
+SPLIT_WN = 1.0   # rad/s: a lone longitudinal pair below this is called phugoid, above it short period
+
+
 def identify_modes(Alon, Alat):
-    """Label eigenvalues: longitudinal pairs by frequency; lateral real roots by size."""
+    """Label eigenvalues: longitudinal pairs by frequency; lateral real roots by size.
+
+    Classical case: two longitudinal pairs (phugoid = slower, short period = faster), one
+    lateral pair (Dutch roll) and two lateral real roots (spiral = smaller, roll = larger).
+    If a mode has split into real roots (e.g. an overdamped short period or Dutch roll),
+    the labels that cannot be assigned are None instead of raising IndexError; a lone
+    longitudinal pair is labelled by its frequency against SPLIT_WN."""
     lon = sorted([m for m in modes(Alon) if m["lam"].imag > 1e-9], key=lambda m: m["wn"])
     lat = modes(Alat)
-    osc = [m for m in lat if m["lam"].imag > 1e-9]
+    osc = sorted([m for m in lat if m["lam"].imag > 1e-9], key=lambda m: m["wn"])
     real = sorted([m for m in lat if abs(m["lam"].imag) <= 1e-9], key=lambda m: abs(m["lam"].real))
-    res = {"phugoid": lon[0], "short_period": lon[-1], "dutch_roll": osc[0]}
-    # one real root is ~0 (heading-like/phi integration absent here); spiral is the small
-    # nonzero root, roll subsidence the large one
-    res["spiral"], res["roll"] = real[0], real[-1]
+    res = dict(phugoid=None, short_period=None, dutch_roll=None, spiral=None, roll=None)
+    if len(lon) >= 2:
+        res["phugoid"], res["short_period"] = lon[0], lon[-1]
+    elif len(lon) == 1:
+        res["short_period" if lon[0]["wn"] > SPLIT_WN else "phugoid"] = lon[0]
+    if osc:
+        res["dutch_roll"] = osc[0]
+    # spiral is the small real root, roll subsidence the large one
+    if len(real) >= 2:
+        res["spiral"], res["roll"] = real[0], real[-1]
+    elif len(real) == 1:
+        res["roll"] = real[0]
     return res
 
 
