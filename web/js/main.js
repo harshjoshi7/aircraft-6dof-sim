@@ -325,6 +325,7 @@ function frame(now) {
 
 // ------------------------------------------------------------------ start
 applyWind();
+if (innerWidth < 900) $("panel").classList.add("collapsed");   // keep the view clear on narrow screens
 setAirport(0);
 setCam("chase");
 requestAnimationFrame(frame);
