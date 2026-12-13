@@ -12,3 +12,19 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 def test_browser_model_matches_python():
     r = subprocess.run(["node", "tests/js/check_model.mjs"], cwd=ROOT, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js not installed")
+def test_autopilot_ui_logic():
+    """Autoland completion uses ground speed and steady three-wheel contact; blank or out-of-range
+    autopilot target entries are rejected instead of becoming 0 ft / 55 kt."""
+    r = subprocess.run(["node", "tests/js/check_aplogic.mjs"], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js not installed")
+def test_parking_brake_holds():
+    """After an autoland stop the parking brake holds the aircraft (tyre static friction) in 10 and
+    20 kt tailwinds and at full throttle, where the smoothed rolling friction let it creep away."""
+    r = subprocess.run(["node", "tests/js/check_parkbrake.mjs"], cwd=ROOT, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]

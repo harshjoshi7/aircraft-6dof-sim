@@ -233,6 +233,23 @@ vertical, for example `SPD 70KT | LOC | G/S`, then `IDLE | LOC | FLARE` and
 `IDLE | ROLLOUT | ROLLOUT`) and magenta bugs for the selected speed, altitude and heading.
 Moving the stick past 0.35 of its travel disconnects the AP (amber `AP DISENGAGED`; the FD
 stays on) and hands the last elevator position to the trim.
+Typed targets are checked before use. A blank, non-numeric or out-of-range entry is rejected and
+the previous target and mode stay. The ranges are heading 0-360°, altitude 0-20,000 ft and speed
+55-140 kt. An entered 0 is a valid value.
+
+The autoland ends ("Autoland complete", AP and FD off, reported once) when all three wheels
+have been on the ground continuously for 2 s with a ground speed below 0.3 m/s. Ground speed is
+used, not airspeed, so a steady wind does not hold the AP in ROLLOUT. A bounce restarts the 2 s
+hold. A stop off the paved runway is reported as "Stopped off the runway" instead. The rule is
+in `web/js/aplogic.js` and is tested by `tests/js/check_aplogic.mjs`.
+
+**Tailwind on the ground is outside the flight model.** Once the aircraft is slower than the tailwind, the air reaches it from behind. The aerodynamic model (Nelson's linear stability derivatives) is then evaluated near an angle of attack of 180°. There it gives CL ≈ 14 and CD ≈ 18, pushing the aircraft forward with about 2 kN; a real 20 kt tailwind pushes a stopped light aircraft with roughly 0.1–0.2 kN. The smoothed tyre friction (no static friction) can only resist that push while sliding, so with 20 kt from behind and autoland braking the aircraft creeps at about 0.37 m/s and does not stop. This is a model-validity limit, not a measured behaviour.
+
+When all three wheels are down and the air comes from behind for 2 s, the simulator shows "Tailwind: outside the flight model". Autoland then stays in ROLLOUT and reports no stop. Head- and crosswind landings are not affected. Use headwind or crosswind runways for autoland; the 3 nm final starts with the wind you set.
+
+**Parking brake.** When autoland stops the aircraft it sets the parking brake (HUD: `BRK PARK`) and hands over. While it is set, each main wheel is held to the point where it stopped by the tyre's horizontal stiffness (100 kN/m per wheel, assumed) up to the full braking friction; beyond that it slides. This is static friction, which the smoothed rolling friction lacks. It holds the aircraft in 10 and 20 kt tailwinds and at full throttle. At 30 kt the non-physical reversed-flow push of the linear model exceeds full braking, so the aircraft still slides; that case is outside the flight model. Advancing the throttle releases the brake.
+
+Turbulence uses `Math.random`. Add `?seed=N` to the page address (for example `index.html?seed=1`) for a repeatable gust sequence.
 
 Browser check (headless Edge, Innsbruck runway 08, `Y` then `ILS APR`, crosswind 10 kt from 90
 deg right): touchdown 117 ft/min, on the centreline (0.0 m), 198 m past the aiming point;

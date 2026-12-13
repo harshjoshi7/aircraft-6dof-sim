@@ -34,7 +34,7 @@ export class Hud {
     const rows = [
       ["THR", `${Math.round(s.throttle * 100)} %`], ["AGL", Number.isFinite(s.agl) ? `${Math.round(s.agl * FTm)} ft` : "--"],
       ["α", Number.isFinite(s.alpha) ? `${(s.alpha / D).toFixed(1)}°` : "--"], ["β", Number.isFinite(s.beta) ? `${(s.beta / D).toFixed(1)}°` : "--"], ["n", `${s.nz.toFixed(2)} g`],
-      ["TRIM", `${(s.trim / D).toFixed(1)}°`], ["BRK", s.brake > 0 ? "ON" : "off"], ["GEAR", s.gearUp ? "UP" : "DOWN"],
+      ["TRIM", `${(s.trim / D).toFixed(1)}°`], ["BRK", s.park ? "PARK" : s.brake > 0 ? "ON" : "off"], ["GEAR", s.gearUp ? "UP" : "DOWN"],
     ];
     g.font = "600 12px ui-monospace, Consolas, monospace"; g.textBaseline = "middle";
     const bx = compact ? 16 : W - 300, by = H - rows.length * 18 - 20;
