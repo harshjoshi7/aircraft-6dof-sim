@@ -43,6 +43,8 @@
   .apsel input { width: 100%; background: #18212e; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; font: 600 12px ui-monospace, Consolas, monospace; }
   a { color: #8cc8ff; }
   #attrib { position: fixed; right: 8px; top: 8px; font-size: 10.5px; color: rgba(255,255,255,0.75); background: rgba(0,0,0,0.35); padding: 3px 7px; border-radius: 6px; max-width: 60vw; text-align: right; }
+  /* narrow screens: the wrapped credit line covered the panel button; keep it at the bottom edge instead */
+  @media (max-width: 700px) { #attrib { top: auto; bottom: 8px; left: 8px; right: 8px; max-width: none; } }
   #help { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(5,8,14,0.6); }
   #help.open { display: flex; }
   #help .card { background: #121a26; border: 1px solid var(--line); border-radius: 14px; padding: 22px 26px; max-width: 640px; }

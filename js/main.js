@@ -10,6 +10,7 @@ import { buildNavion, animateNavion } from "./aircraft3d.js";
 import { Hud } from "./hud.js";
 import { PilotInput } from "./controls.js";
 import { Autopilot, measure as apMeasure, wrap } from "./autopilot.js";
+import { AUTOLAND_STOP, stopTimer, AP_TARGET, parseTarget, reversedFlowTimer, REVERSED_FLOW, seededRandom } from "./aplogic.js";
 
 const D2R = Math.PI / 180, DT = 1 / 240, KT = 0.514444;
 const $ = id => document.getElementById(id);
@@ -101,6 +102,8 @@ function afterReset(msg, sub) {
   input.stick = [0, 0]; input.pedal = 0;
   ap = new Autopilot(); S.apOn = false; S.fdOn = false; S.apDiscAt = -1e9; apButtons();
   S.crashed = false; S.t = 0; S.acc = 0; S.rec = []; S.nextRecT = 0; S.td = null; S.airborneFor = Math.hypot(S.x[3], S.x[4], S.x[5]) > 20 ? 10 : 0; S.contacts = [];
+  S.stopFor = 0; S.autolandDone = false; S.autolandResult = null; S.reversedFor = 0; S.reversedFlow = false;
+  S.park = false; env.anchors = null;
   S.lastV = Math.hypot(S.x[3], S.x[4], S.x[5]);
   flash(msg, sub, 6, "rgba(20,60,110,0.85)");
   placeCameraBehind();
@@ -178,11 +181,23 @@ function apButtons() {
   on("apHDG", g && ap.lat === "HDG"); on("apALT", g && ap.vert === "ALT"); on("apSPD", g && ap.thr === "SPD");
   on("apAPR", g && ap.rwy && ["LOC", "ROLLOUT"].includes(ap.lat));
 }
-function apSelFields() {
+function apSelFields(force = false) {
   const hdg = ((Math.round(ap.psi_sel / D2R) % 360) + 360) % 360;
-  if (document.activeElement !== $("selHdg")) $("selHdg").value = hdg;
-  if (document.activeElement !== $("selAlt")) $("selAlt").value = Math.round(ap.h_sel / 0.3048 / 10) * 10;
-  if (document.activeElement !== $("selSpd")) $("selSpd").value = Math.round(ap.V_sel / KT);
+  if (force || document.activeElement !== $("selHdg")) $("selHdg").value = hdg;
+  if (force || document.activeElement !== $("selAlt")) $("selAlt").value = Math.round(ap.h_sel / 0.3048 / 10) * 10;
+  if (force || document.activeElement !== $("selSpd")) $("selSpd").value = Math.round(ap.V_sel / KT);
+}
+// Selected-target fields: validate the raw entry before converting it. A blank or non-numeric
+// entry (an <input type=number> reports "" for both) or one outside the range is rejected: the
+// previous target and mode stay, and the field shows the target again. An entered 0 is a value.
+const AP_FIELD = { selHdg: [AP_TARGET.hdg, "Heading", "°"], selAlt: [AP_TARGET.alt, "Altitude", " ft"], selSpd: [AP_TARGET.spd, "Speed", " kt"] };
+function apField(id) {
+  const el = $(id), raw = String(el.value).trim(), [range, what, unit] = AP_FIELD[id], [lo, hi] = range;
+  const v = parseTarget(raw, el.validity?.badInput, range);
+  if (v !== null) return v;
+  flash(`${what} not changed`, `${raw === "" ? "The field was empty" : `${raw}${unit} is outside ${lo}-${hi}${unit}`}: the previous target is kept`, 3, "rgba(170,90,10,0.9)");
+  apSelFields(true);
+  return null;
 }
 $("apAP").onclick = () => { S.apOn ? apDisengage(false) : apEngage(); apButtons(); };
 $("apFD").onclick = () => { if (S.fdOn) S.fdOn = false; else { if (!S.apOn) apStart(); S.fdOn = true; } apButtons(); };
@@ -215,9 +230,11 @@ $("apAPR").onclick = () => {
   ap.setApr(m, { N: aim.N, E: aim.E, h: aim.h, course: crs }, 70 * KT);
   ap.psi_sel = crs; apSelFields(); apButtons();
 };
-$("selHdg").onchange = e => { if (S.apOn || S.fdOn) { ap.setHdg(((+e.target.value % 360) + 360) % 360 * D2R); apButtons(); } };
-$("selAlt").onchange = e => { if (S.apOn || S.fdOn) { ap.setAlt(apM(), +e.target.value * 0.3048); apButtons(); } };
-$("selSpd").onchange = e => { if (S.apOn || S.fdOn) { ap.setSpd(Math.max(55, Math.min(140, +e.target.value)) * KT); apButtons(); } };
+$("selHdg").onchange = () => { if (S.apOn || S.fdOn) { const v = apField("selHdg"); if (v !== null) { ap.setHdg((v % 360) * D2R); apButtons(); } } };
+$("selAlt").onchange = () => { if (S.apOn || S.fdOn) { const v = apField("selAlt"); if (v !== null) { ap.setAlt(apM(), v * 0.3048); apButtons(); } } };
+$("selSpd").onchange = () => { if (S.apOn || S.fdOn) { const v = apField("selSpd"); if (v !== null) { ap.setSpd(v * KT); apButtons(); } } };
+// leaving a field with an unsent edit (e.g. cleared, then clicked away without a change event) restores the target
+["selHdg", "selAlt", "selSpd"].forEach(id => $(id).addEventListener("blur", () => { if (S.apOn || S.fdOn) apSelFields(true); }));
 
 function setCam(m) {
   S.cam = m; orbit.enabled = m === "orbit"; S.look = [0, 0];
@@ -245,11 +262,23 @@ function controls() {
     de: Math.max(-LIMITS.de * D2R, Math.min(LIMITS.de * D2R, input.trim - input.stick[1] * LIMITS.de * D2R)),
     da: -input.stick[0] * LIMITS.da * D2R,
     dr: -input.pedal * LIMITS.dr * D2R,
-    brake: input.brake,
+    brake: S.park ? 1 : input.brake,
+    park: S.park,
     thrust: 0,
   };
 }
-function gaussian() { return Math.sqrt(-2 * Math.log(Math.random() + 1e-12)) * Math.cos(2 * Math.PI * Math.random()); }
+// Parking brake: anchors follow the braked wheels while they slide (or before first contact) and stay
+// put once the wheel is held. Set when autoland stops the aircraft; released by advancing the throttle.
+function updateParkAnchors() {
+  if (!S.park) { env.anchors = null; return; }
+  env.anchors = env.anchors || {};
+  for (const k of S.contacts) if (k.name !== "nose" && (!env.anchors[k.name] || k.slip)) env.anchors[k.name] = [k.N, k.E];
+  for (const n of Object.keys(env.anchors)) if (!S.contacts.some(k => k.name === n)) delete env.anchors[n];
+}
+// Turbulence random source: Math.random, or a fixed sequence with ?seed=N in the URL (reproducible runs).
+const seedParam = new URLSearchParams(location.search).get("seed");
+let rand = seedParam !== null && Number.isFinite(+seedParam) ? seededRandom(+seedParam) : Math.random;
+function gaussian() { return Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand()); }
 
 function step(c) {
   // turbulence: first-order Gauss-Markov gusts (tau 2 s), sigma 0-4 m/s; weaker near the ground
@@ -273,6 +302,37 @@ function step(c) {
   S.x = rk4(S.x, c, env, DT);
   S.t += DT;
   checkGround(c);
+  updateParkAnchors();
+  if (!S.crashed) { checkAutolandStop(); checkReversedFlow(); }
+}
+// Tailwind on the ground: air from behind is outside the aerodynamic model (see aplogic.js).
+// Reported once per flight; while it lasts, autoland cannot (and does not) report a stop.
+function checkReversedFlow() {
+  const C = dcm(S.x), w = env.wind || [0, 0, 0];
+  const uAir = S.x[3] - (C[0] * w[0] + C[1] * w[1] + C[2] * w[2]);
+  S.reversedFor = reversedFlowTimer(S.reversedFor, { wheels: S.contacts.map(k => k.name), uAir, airspeed: airspeed(), dt: DT });
+  if (S.reversedFor < REVERSED_FLOW.HOLD || S.reversedFlow) return;
+  S.reversedFlow = true;
+  flash("Tailwind: outside the flight model", "Air from behind is beyond the linear aerodynamic model, so the aircraft cannot be brought to rest here." +
+    (S.apOn && ap.lat === "ROLLOUT" ? " Autoland will not report a stop." : ""), 10, "rgba(170,90,10,0.9)");
+}
+// Autoland completion (rule in aplogic.js: three wheels down and ground speed below 0.3 m/s for 2 s).
+// A crash ends the flight first. Checked every physics step; reported once.
+function groundSpeed() {
+  const C = dcm(S.x), u = S.x[3], v = S.x[4], w = S.x[5];
+  return Math.hypot(C[0] * u + C[3] * v + C[6] * w, C[1] * u + C[4] * v + C[7] * w);
+}
+function checkAutolandStop() {
+  if (!S.apOn || ap.lat !== "ROLLOUT" || S.autolandDone) { S.stopFor = 0; return; }
+  S.stopFor = stopTimer(S.stopFor, { wheels: S.contacts.map(k => k.name), groundSpeed: groundSpeed(), dt: DT });
+  if (S.stopFor < AUTOLAND_STOP.HOLD) return;
+  S.autolandDone = true;
+  const loc = S.runway.local(S.x[0], S.x[1]), onRunway = loc.s > 0 && loc.s < S.runway.L && Math.abs(loc.c) < S.runway.W / 2;
+  S.autolandResult = { t: S.t, onRunway, s: loc.s, c: loc.c };
+  apDisengage(false); S.fdOn = false; apButtons();
+  S.park = true; S.parkThrottle = input.throttle;                       // hold the aircraft where it stopped
+  if (onRunway) flash("Autoland complete", "Stopped on the runway. Autopilot off, parking brake set (advance the throttle to release)", 6, "rgba(20,110,60,0.88)");
+  else flash("Stopped off the runway", "Autoland not completed. Autopilot off, parking brake set", 6, "rgba(170,90,10,0.9)");
 }
 // One flight-recorder row for the current state (simulation time S.t).
 function record(c) {
@@ -394,6 +454,7 @@ function frame(now) {
   // pilot override: stick moved beyond 0.35 disconnects the AP (flight director stays on)
   if (S.apOn && (Math.abs(input.stick[0]) > 0.35 || Math.abs(input.stick[1]) > 0.35)) { apDisengage(true); apButtons(); }
   if (S.crashed && S.apOn) { S.apOn = false; ap.on = false; apButtons(); }
+  if (S.park && input.throttle > S.parkThrottle + 0.02) { S.park = false; env.anchors = null; flash("Parking brake released", "", 2, "rgba(20,60,110,0.85)"); }
   const c = controls();
   if (!S.paused && !S.crashed) {
     S.acc += dtReal;
@@ -401,11 +462,7 @@ function frame(now) {
     while (S.acc >= DT && n < 40 && !S.crashed) { step(c); S.acc -= DT; n++; }   // stop at a crash
     if (!S.x.every(Number.isFinite)) crash("Numerical failure");
   }
-  // autoland complete: stopped on the runway in rollout
-  if (S.apOn && ap.lat === "ROLLOUT" && airspeed() < 2 && Math.hypot(S.x[3], S.x[4]) < 0.5) {
-    apDisengage(false); S.fdOn = false; apButtons();
-    flash("Autoland complete", "Stopped on the runway. Autopilot off", 5, "rgba(20,110,60,0.88)");
-  }
+  // autoland completion is checked inside step() (checkAutolandStop), once per physics step
   if (S.apOn || S.fdOn) apSelFields();
   // telemetry and derived values
   const a = aero(S.x, { ...c, thrust: thrust(input.throttle, airspeed(), isa(-S.x[2]).rho) }, 0, env);
@@ -453,7 +510,7 @@ function frame(now) {
   hud.draw({
     show: S.showHud, phi, theta, psi, V: a.diag.V, Vtrend: S.Vtrend, hMSL: -S.x[2], agl: kg === null ? NaN : -S.x[2] - kg,
     vs: -vN[2], fpa: a.diag.V > 5 ? Math.atan2(-vN[2], Math.hypot(vN[0], vN[1])) : NaN,
-    alpha: a.diag.V > 10 ? a.diag.alpha : NaN, beta: a.diag.V > 10 ? a.diag.beta : NaN, nz, throttle: input.throttle, trim: input.trim, brake: input.brake, gearUp: S.gearUp,
+    alpha: a.diag.V > 10 ? a.diag.alpha : NaN, beta: a.diag.V > 10 ? a.diag.beta : NaN, nz, throttle: input.throttle, trim: input.trim, brake: input.brake, park: S.park, gearUp: S.gearUp,
     stick: input.stick, pedal: input.pedal, speedBugs: [[Vlim / KT, "#ffb000"], ...(apG && ap.thr === "SPD" ? [[ap.V_sel / KT, MAG]] : [])],
     altBugs: apG && ap.vert === "ALT" ? [[ap.h_sel / 0.3048, MAG]] : null,
     hdgBug: apG && (ap.lat === "HDG" || ap.lat === "LOC") ? (ap.lat === "LOC" ? ap.rwy.course : ap.psi_sel) : null,
@@ -472,4 +529,5 @@ if (innerWidth < 900) $("panel").classList.add("collapsed");   // keep the view 
 setAirport(0);
 setCam("chase");
 requestAnimationFrame(frame);
+window.__setSeed = n => { rand = seededRandom(n); };
 window.__sim = S; window.__input = input; window.__euler = () => eulerFromQuat(S.x); window.__ap = () => ap;   // for automated checks

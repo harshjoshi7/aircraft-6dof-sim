@@ -39,6 +39,10 @@ export const GEAR = {
     { name: "right", r: [-0.35, 1.3, 1.15], k: 70e3, c: 7.0e3, steer: false, brake: true },
   ],
   mu_roll: 0.025, mu_brake: 0.55, mu_side: 0.7,
+  // Parking brake (static friction): a braked wheel is held to the point where it stopped by the tyre's
+  // horizontal stiffness (assumed 100 kN/m per wheel, light-aircraft order of magnitude) with damping
+  // for a damping ratio of ~0.7, up to the full braking friction (mu_roll + mu_brake) N; beyond that it slides.
+  k_tyre: 1.0e5, c_tyre: 1.1e4,
   steer_max: 20 * Math.PI / 180,
 };
 // Points that must never touch the ground (crash detection)
@@ -146,13 +150,23 @@ export function gearForces(x, ctrl, env) {
     const ex = [Math.cos(wh), Math.sin(wh)], ey = [-Math.sin(wh), Math.cos(wh)];
     const vl = vn[0] * ex[0] + vn[1] * ex[1], vs = vn[0] * ey[0] + vn[1] * ey[1];
     const mu_l = GEAR.mu_roll + (g.brake ? GEAR.mu_brake * (ctrl.brake || 0) : 0);
-    const Fl = -mu_l * Fn * Math.tanh(vl / 0.3);
-    const Fs = -GEAR.mu_side * Fn * Math.tanh(vs / 0.15);
-    const fN = [Fl * ex[0] + Fs * ey[0], Fl * ex[1] + Fs * ey[1], -Fn];
+    let fN, slip = false;
+    const anchor = ctrl.park && g.brake && env.anchors ? env.anchors[g.name] : null;
+    if (anchor) {
+      // parked: static friction as a tyre spring-damper to the anchor point, capped at the braking limit
+      let fx = -GEAR.k_tyre * (N - anchor[0]) - GEAR.c_tyre * vn[0], fy = -GEAR.k_tyre * (E - anchor[1]) - GEAR.c_tyre * vn[1];
+      const cap = (GEAR.mu_roll + GEAR.mu_brake) * Fn, mag = Math.hypot(fx, fy);
+      if (mag > cap) { fx *= cap / mag; fy *= cap / mag; slip = true; }
+      fN = [fx, fy, -Fn];
+    } else {
+      const Fl = -mu_l * Fn * Math.tanh(vl / 0.3);
+      const Fs = -GEAR.mu_side * Fn * Math.tanh(vs / 0.15);
+      fN = [Fl * ex[0] + Fs * ey[0], Fl * ex[1] + Fs * ey[1], -Fn];
+    }
     const fb = mulC(C, fN);
     const mb = cross(g.r, fb);
     for (let i = 0; i < 3; i++) { F[i] += fb[i]; M[i] += mb[i]; }
-    contacts.push({ name: g.name, Fn, pen, vUp });
+    contacts.push({ name: g.name, Fn, pen, vUp, N, E, slip });
   }
   return { F, M, contacts };
 }
