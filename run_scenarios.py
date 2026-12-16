@@ -13,6 +13,7 @@ from sixdof.model import AircraftModel
 from sixdof.analysis import trim_level, simulate, linearise, split_long_lat, identify_modes
 from sixdof.rigidbody import euler_from_quat, quat_from_euler
 from sixdof.validation import reference_condition, hdg_alt_capture_run, ils_autoland_run
+from sixdof.montecarlo import run_case
 
 D2R = np.pi / 180
 
@@ -69,6 +70,8 @@ def autopilot_telemetry(model, rows):
 
 AP_SCENARIO = dict(key="autopilot_hdg_alt", t_end=120.0,
                    title="Autopilot: HDG +30 deg, ALT +50 m, SPD hold selected at 1 s (closed loop)")
+TURB_SCENARIO = dict(key="ils_turbulence_autoland", W20_kt=10, seed=3,
+                     title="ILS approach, 10 kt crosswind at 20 ft with log shear, Dryden turbulence and a 1-cosine gust (Monte Carlo run, seed 3)")
 ILS_SCENARIO = dict(key="ils_crosswind_autoland",
                     title="ILS approach from 3 nm, 10 kt crosswind: LOC/GS, flare, decrab to touchdown (closed loop)")
 
@@ -116,8 +119,10 @@ def main():
     # and the crosswind ILS approach to main-wheel contact
     ap_rows, ap_model, _ = hdg_alt_capture_run(AP_SCENARIO["t_end"])
     ils_rows, _ = ils_autoland_run()
+    turb_rows = run_case(TURB_SCENARIO["W20_kt"], TURB_SCENARIO["seed"], record=True)["rows"]
     for sc, model_, raw in ((AP_SCENARIO, ap_model, ap_rows),
-                            (ILS_SCENARIO, AircraftModel(NAVION, rho), ils_rows)):
+                            (ILS_SCENARIO, AircraftModel(NAVION, rho), ils_rows),
+                            (TURB_SCENARIO, AircraftModel(NAVION, rho), turb_rows)):
         rows = autopilot_telemetry(model_, raw)
         psi_unwrapped = np.degrees(np.unwrap(np.radians([r["psi"] for r in rows])))
         for r, ps in zip(rows, psi_unwrapped):
@@ -127,8 +132,10 @@ def main():
             w.writeheader()
             w.writerows(rows)
         keys = list(rows[0].keys())
-        out["scenarios"].append(dict(key=sc["key"], title=sc["title"],
-                                     data={k: [round(r[k], 5) for r in rows] for k in keys}))
+        entry = dict(key=sc["key"], title=sc["title"], data={k: [round(r[k], 5) for r in rows] for k in keys})
+        if "seed" in sc:
+            entry["meta"] = dict(W20_kt=sc["W20_kt"], seed=sc["seed"])
+        out["scenarios"].append(entry)
         print(f"{sc['key']:22s} t_end {rows[-1]['t']:5.1f} s | dh {rows[-1]['h']:.2f} m | E {rows[-1]['E']:.3f} m | "
               f"psi -> {rows[-1]['psi']:.3f} deg | V {rows[-1]['V']:.3f} m/s")
     with open("web/data.js", "w", encoding="utf-8") as f:

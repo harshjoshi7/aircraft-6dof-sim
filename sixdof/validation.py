@@ -422,6 +422,10 @@ def ils_autoland():
     m = td["m"]
     gs = [r for r in rows if r["fma"].endswith("G/S") and r["t"] > 60.0]
     c_max = max(abs(r["m"]["E"]) for r in gs)
+    seg = [r for r in gs if r["t"] < 140.0]
+    crab = np.mean([r["m"]["psi"] for r in seg]) * D
+    Vw = np.linalg.norm(rows[0]["ctrl"]["wind"])
+    crab_th = np.arcsin(Vw / np.mean([r["m"]["V"] for r in seg])) * D
     return [_case("ILS 10 kt crosswind: centreline offset at touchdown [m]", abs(m["E"]), 0.0, 3.0, s, "max"),
             _case("ILS 10 kt crosswind: sink rate at touchdown [m/s]", -m["hdot"], 0.0, 1.5, s, "max",
                   note=f"{-m['hdot'] / 0.3048 * 60:.0f} ft/min"),
@@ -430,7 +434,62 @@ def ils_autoland():
             _case("ILS 10 kt crosswind: bank at touchdown [deg]", abs(m["phi"]) * D, 0.0, 6.0, s, "max"),
             _case("ILS 10 kt crosswind: max localiser deviation after 60 s [m]", c_max, 0.0, 1.0, s, "max"),
             _case("ILS 10 kt crosswind: touchdown beyond aiming point [m]", m["N"], 0.0, 300.0, s, "max",
-                  note="aiming point 0 m; positive = past it")]
+                  note="aiming point 0 m; positive = past it"),
+            _case("ILS 10 kt crosswind: crab angle on the localiser vs asin(Vw / V) [deg]", abs(crab), crab_th, 0.05, s, "abs",
+                  note=f"analytic {crab_th:.3f} deg; mean over G/S, 60-140 s")]
+
+
+def dryden_statistics(n=4000, t_rec=600.0, dt=0.1, V=36.0, h=60.0, W20_kt=15.0, seed=7):
+    """Ensemble check of the Dryden filters against the analytic spectra: n independent
+    realisations started from the stationary distribution, t_rec seconds each."""
+    from .turbulence import Dryden, dryden_scales
+    W20 = W20_kt * 0.514444
+    sc = dryden_scales(h, W20)
+    d = Dryden(n=n, rng=np.random.default_rng(seed))
+    d.start_stationary(V, h, W20)
+    k = int(round(t_rec / dt))
+    U = np.empty((3, k, n))
+    U[:, 0] = np.array(d.output(V, h, W20))
+    for i in range(1, k):
+        U[:, i] = np.array(d.step(dt, V, h, W20))
+    src = (f"Dryden low-altitude model, MIL-HDBK-1797; h {h:.0f} m, V {V:.0f} m/s, W20 {W20_kt:.0f} kt; "
+           f"{n} realisations x {t_rec:.0f} s, exact discretisation dt {dt} s")
+    out = []
+    for j, (c, L, sg) in enumerate([("u", sc["Lu"], sc["su"]), ("v", sc["Lv"], sc["sv"]), ("w", sc["Lw"], sc["sw"])]):
+        var = np.mean(U[j] ** 2)
+        out.append(_case(f"Dryden {c}: variance / sigma^2 (sigma {sg:.3f} m/s)", var / sg ** 2, 1.0, 0.02, src, "abs"))
+        for lag_L in ((1.0,) if c == "u" else (1.0, 2.0)):
+            lag = int(round(lag_L * L / V / dt))
+            r = np.mean(U[j, :-lag] * U[j, lag:]) / sg ** 2
+            th = d.autocorr_theory(c, lag * dt * V, L, sg) / sg ** 2
+            out.append(_case(f"Dryden {c}: autocorrelation at {lag_L:.0f} scale length(s) / sigma^2", r, th, 0.02, src, "abs",
+                             note=f"L = {L:.0f} m; theory {th:.4f}"))
+    return out
+
+
+def unsteady_wind_path_identity():
+    """The unsteady-wind path (WindField, piecewise-linear wind in RK4, wind_rate term) with a
+    constant wind must reproduce the steady-wind closed loop exactly."""
+    from . import autopilot as ap
+    from .engine import thrust
+    from .rigidbody import dcm_body_from_ned
+    from .turbulence import WindField
+    rho, _ = reference_condition()
+    model = AircraftModel(NAVION, rho)
+    V = 70 * 0.514444
+    W = np.array([0.0, -10 * 0.514444, 0.0])
+    res = []
+    for wind in (W, WindField(W, shear=False)):
+        x, c, info = trim_level(model, V, h=300.0)
+        x[3:6] = x[3:6] + dcm_body_from_ned(x[9:13]) @ W
+        a = ap.Autopilot()
+        m0 = ap.measure(x, W, None)
+        a.engage(m0, c["de"], info["thrust"] / thrust(1.0, V, rho))
+        a.set_hdg(30 * np.pi / 180)
+        res.append(ap.fly(model, x, a, 20.0, wind=wind)[1])
+    err = np.max(np.abs(res[0] - res[1]))
+    return [_case("Unsteady-wind path with a constant wind vs steady-wind path: max state difference", err, 0.0, 1e-12,
+                  "Identity: same closed loop (HDG +30 deg, 10 kt crosswind, 20 s)", "abs")]
 
 
 def all_cases():
@@ -438,6 +497,7 @@ def all_cases():
     for f in (torque_free_axisymmetric, torque_free_asymmetric, constant_rate_attitude, ballistic,
               trim_and_linear_model, nonlinear_vs_linear_response, generalised_linear_model,
               standstill_derivative, classical_approximation_checks, data_consistency,
-              yaw_damper_dutch_roll, hdg_alt_capture, large_step_no_spike, ils_autoland):
+              yaw_damper_dutch_roll, hdg_alt_capture, large_step_no_spike, ils_autoland,
+              dryden_statistics, unsteady_wind_path_identity):
         out += f()
     return out

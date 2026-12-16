@@ -2,7 +2,7 @@
 //   node tests/js/check_model.mjs        (exit code 1 on any failure)
 // Writes results/js_port_check.md.
 import fs from "node:fs";
-import { NAVION, trimLevel, rk4, quatFromEuler, eulerFromQuat, aero, gearForces, GEAR, thrust, isa, G0, dcm as dcmOf } from "../../web/js/physics.js";
+import { NAVION, trimLevel, rk4, rk4Wind, quatFromEuler, eulerFromQuat, aero, gearForces, GEAR, thrust, isa, G0, dcm as dcmOf } from "../../web/js/physics.js";
 
 const D2R = Math.PI / 180;
 const rows = [];
@@ -189,6 +189,61 @@ for (const [dt, label] of [[0.005, "dt 5 ms"], [1 / 240, "dt 1/240 s (real-time 
   check("ILS autoland: max surface command error", eC, 0, 1e-6, "deg", "de, da, dr");
   check("ILS autoland (JS): centreline offset at touchdown", Math.abs(td.m.E), 0, 3, "m", "requirement < 3 m");
   check("ILS autoland (JS): sink rate at touchdown", -td.m.hdot, 0, 1.5, "m/s", "requirement < 1.5 m/s");
+}
+
+// 2e. closed-loop parity with Dryden turbulence, log wind shear and a 1-cosine gust
+// (web/js/turbulence.js vs sixdof/turbulence.py, same seed), 3 nm final to main-wheel contact;
+// results/ils_turbulence_autoland.csv from sixdof.montecarlo.run_case.
+{
+  const AP = await import("../../web/js/autopilot.js");
+  const T = await import("../../web/js/turbulence.js");
+  const { seededRandom } = await import("../../web/js/aplogic.js");
+  const meta = sim.scenarios.find(s => s.key === "ils_turbulence_autoland").meta;
+  const dt = 1 / 240, rho = isa(0).rho, V = 70 * 0.514444, d0 = 3 * 1852, KT = 0.514444;
+  const g = seededRandom(meta.seed + 100000);                       // as sixdof.montecarlo.disturbances
+  const lateral = g() < 0.5, sgn = g() < 0.5 ? 1 : -1;
+  const gust = { A: 6 * g(), d: 30 + 90 * g(), start_h: 10 + 110 * g(), dir: lateral ? [0, sgn, 0] : [0, 0, sgn] };
+  const wf = new T.WindField({ W20: [0, -meta.W20_kt * KT, 0], turbW20: Math.max(meta.W20_kt, 15) * KT, seed: meta.seed, gust });
+  const tra = trimLevel(V, 0);
+  let x = tra.x.slice(); x[0] = -d0; x[2] = -d0 * Math.tan(AP.GS_ANGLE);
+  const C0 = dcmOf(x), W0 = wf.peek(x, C0, V, -x[2]);
+  for (let i = 0; i < 3; i++) x[3 + i] += C0[3 * i] * W0[0] + C0[3 * i + 1] * W0[1] + C0[3 * i + 2] * W0[2];
+  const ap = new AP.Autopilot();
+  const m0 = AP.measure(x, W0, 0);
+  ap.engage(m0, tra.ctrl.de, tra.thrust / thrust(1, V, rho));
+  ap.setApr(m0, { N: 0, E: 0, h: 0, course: 0 }, V);
+  const js = [];
+  let W = null, td = null;
+  for (let i = 0; i <= Math.round(240 / dt); i++) {
+    const Vm = AP.measure(x, W || [0, 0, 0], 0).V;
+    const ws = wf.sample(x, dcmOf(x), dt, Vm, -x[2]);
+    W = ws.W;
+    const m = AP.measure(x, W, 0);
+    const cmd = ap.update(m, dt, false);
+    const c = { de: cmd.de, da: cmd.da, dr: cmd.dr, thrust: thrust(cmd.throttle, m.V, rho) };
+    if (i % 12 === 0) js.push({ x: x.slice(), c, W: W.slice() });
+    if (m.hw <= 0) { td = { t: i * dt, m }; break; }
+    x = rk4Wind(x, c, { rho }, dt, W, ws.rate);
+  }
+  const py = readCsv("results/ils_turbulence_autoland.csv");
+  let eAng = 0, eV = 0, eh = 0, eP = 0, eC = 0;
+  const h0 = -js[0].x[2];
+  for (let i = 0; i < py.length && i < js.length; i++) {
+    const { x: xs, c, W: Wi } = js[i], r = py[i];
+    const [phi, th, psi] = eulerFromQuat(xs);
+    eAng = Math.max(eAng, Math.abs(phi / D2R - r.phi), Math.abs(th / D2R - r.theta), Math.abs(psi / D2R - r.psi));
+    eV = Math.max(eV, Math.abs(aero(xs, c, 0, { rho, wind: Wi }).diag.V - r.V));
+    eh = Math.max(eh, Math.abs(-xs[2] - h0 - r.h));
+    eP = Math.max(eP, Math.hypot(xs[0] - r.N, xs[1] - r.E));
+    eC = Math.max(eC, Math.abs(c.de / D2R - r.de), Math.abs(c.da / D2R - r.da), Math.abs(c.dr / D2R - r.dr));
+  }
+  const note = `W20 ${meta.W20_kt} kt, seed ${meta.seed}, Dryden + shear + 1-cosine gust`;
+  check("Turbulent ILS autoland (closed loop, 1/240 s): samples in JS run equal Python", js.length, py.length, 0, "", note);
+  check("Turbulent autoland: max attitude error", eAng, 0, 1e-6, "deg", "web/js/turbulence.js vs sixdof/turbulence.py");
+  check("Turbulent autoland: max airspeed error", eV, 0, 1e-7, "m/s");
+  check("Turbulent autoland: max height error", eh, 0, 1e-6, "m");
+  check("Turbulent autoland: max horizontal position error", eP, 0, 1e-5, "m");
+  check("Turbulent autoland: max surface command error", eC, 0, 1e-6, "deg", "de, da, dr");
 }
 
 // 3. landing gear statics: parked on level ground, engine off -> strut loads balance the weight

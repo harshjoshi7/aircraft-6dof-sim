@@ -58,12 +58,22 @@
 | ALT +300 m with HDG +150 deg: max bank [deg] (command limit 25) | 25.2645 | 0 | 2.53e+01 (max) | 2.6e+01 | PASS | Large simultaneous ALT/HDG step: saturated outer loops, conditional integration |
 | ALT +300 m with HDG +150 deg: altitude overshoot [m] | 0.115158 | 0 | 1.15e-01 (max) | 2.0e+00 | PASS | Large simultaneous ALT/HDG step: saturated outer loops, conditional integration |
 | ALT +300 m with HDG +150 deg: altitude error at 180 s [m] | 0.00063589 | 0 | 6.36e-04 (max) | 5.0e-01 | PASS | Large simultaneous ALT/HDG step: saturated outer loops, conditional integration |
-| ILS 10 kt crosswind: centreline offset at touchdown [m] | 0.79101 | 0 | 7.91e-01 (max) | 3.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s |
-| ILS 10 kt crosswind: sink rate at touchdown [m/s] | 0.581227 | 0 | 5.81e-01 (max) | 1.5e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - 114 ft/min |
-| ILS 10 kt crosswind: crab angle left at touchdown [deg] | 1.08368 | 0 | 1.08e+00 (max) | 3.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - decrab by rudder in the flare |
-| ILS 10 kt crosswind: bank at touchdown [deg] | 3.88896 | 0 | 3.89e+00 (max) | 6.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s |
+| ILS 10 kt crosswind: centreline offset at touchdown [m] | 0.974399 | 0 | 9.74e-01 (max) | 3.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s |
+| ILS 10 kt crosswind: sink rate at touchdown [m/s] | 0.824701 | 0 | 8.25e-01 (max) | 1.5e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - 162 ft/min |
+| ILS 10 kt crosswind: crab angle left at touchdown [deg] | 1.03964 | 0 | 1.04e+00 (max) | 3.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - decrab by rudder in the flare |
+| ILS 10 kt crosswind: bank at touchdown [deg] | 4.01658 | 0 | 4.02e+00 (max) | 6.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s |
 | ILS 10 kt crosswind: max localiser deviation after 60 s [m] | 0.0369561 | 0 | 3.70e-02 (max) | 1.0e+00 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s |
-| ILS 10 kt crosswind: touchdown beyond aiming point [m] | 156.152 | 0 | 1.56e+02 (max) | 3.0e+02 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - aiming point 0 m; positive = past it |
+| ILS 10 kt crosswind: touchdown beyond aiming point [m] | 121.08 | 0 | 1.21e+02 (max) | 3.0e+02 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - aiming point 0 m; positive = past it |
+| ILS 10 kt crosswind: crab angle on the localiser vs asin(Vw / V) [deg] | 8.22452 | 8.21299 | 1.15e-02 (abs) | 5.0e-02 | PASS | Closed loop ILS: LOC/GS, flare, decrab; 10 kt 90 deg crosswind; RK4 1/240 s - analytic 8.213 deg; mean over G/S, 60-140 s |
+| Dryden u: variance / sigma^2 (sigma 1.189 m/s) | 0.999412 | 1 | 5.88e-04 (abs) | 2.0e-02 | PASS | Dryden low-altitude model, MIL-HDBK-1797; h 60 m, V 36 m/s, W20 15 kt; 4000 realisations x 600 s, exact discretisation dt 0.1 s |
+| Dryden u: autocorrelation at 1 scale length(s) / sigma^2 | 0.36833 | 0.368106 | 2.24e-04 (abs) | 2.0e-02 | PASS | Dryden low-altitude model, MIL-HDBK-1797; h 60 m, V 36 m/s, W20 15 kt; 4000 realisations x 600 s, exact discretisation dt 0.1 s - L = 220 m; theory 0.3681 |
+| Dryden v: variance / sigma^2 (sigma 1.189 m/s) | 1.00219 | 1 | 2.19e-03 (abs) | 2.0e-02 | PASS | Dryden low-altitude model, MIL-HDBK-1797; h 60 m, V 36 m/s, W20 15 kt; 4000 realisations x 600 s, exact discretisation dt 0.1 s |
+| Dryden v: autocorrelation at 1 scale length(s) / sigma^2 | 0.185848 | 0.184166 | 1.68e-03 (abs) | 2.0e-02 | PASS | Dryden low-altitude model, MIL-HDBK-1797; h 60 m, V 36 m/s, W20 15 kt; 4000 realisations x 600 s, exact discretisation dt 0.1 s - L = 220 m; theory 0.1842 |
+| Dryden v: autocorrelation at 2 scale length(s) / sigma^2 | 0.00158569 | 8.33332e-05 | 1.50e-03 (abs) | 2.0e-02 | PASS | Dryden low-altitude model, MIL-HDBK-1797; h 60 m, V 36 m/s, W20 15 kt; 4000 realisations x 600 s, exact discretisation dt 0.1 s - L = 220 m; theory 0.0001 |
+| Dryden w: variance / sigma^2 (sigma 0.772 m/s) | 0.999368 | 1 | 6.32e-04 (abs) | 2.0e-02 | PASS | Dryden low-altitude model, MIL-HDBK-1797; h 60 m, V 36 m/s, W20 15 kt; 4000 realisations x 600 s, exact discretisation dt 0.1 s |
+| Dryden w: autocorrelation at 1 scale length(s) / sigma^2 | 0.177025 | 0.176692 | 3.33e-04 (abs) | 2.0e-02 | PASS | Dryden low-altitude model, MIL-HDBK-1797; h 60 m, V 36 m/s, W20 15 kt; 4000 realisations x 600 s, exact discretisation dt 0.1 s - L = 60 m; theory 0.1767 |
+| Dryden w: autocorrelation at 2 scale length(s) / sigma^2 | 0.00223361 | 0.00138069 | 8.53e-04 (abs) | 2.0e-02 | PASS | Dryden low-altitude model, MIL-HDBK-1797; h 60 m, V 36 m/s, W20 15 kt; 4000 realisations x 600 s, exact discretisation dt 0.1 s - L = 60 m; theory 0.0014 |
+| Unsteady-wind path with a constant wind vs steady-wind path: max state difference | 0 | 0 | 0.00e+00 (abs) | 1.0e-12 | PASS | Identity: same closed loop (HDG +30 deg, 10 kt crosswind, 20 s) |
 
 ## Navion modes at sea level, V = 53.381 m/s (trim CL = 0.41, thrust 1491.8 N)
 
@@ -81,4 +91,4 @@
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | -0.044807 | 0.035846 | -0.10993 | 0 | -0.36742 | -2.0118 | -1.4791 | 0 | -0.16305 | -0.016938 | -2.0655 | -0.25271 | -0.29633 | 0.084409 | -8.3572 | 2.181 | -0.34796 | -0.75643 |
 
-**62 of 62 cases passed.**
+**72 of 72 cases passed.**

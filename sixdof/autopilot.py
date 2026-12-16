@@ -20,7 +20,11 @@ Structure (cascaded inner/outer loops, Nelson Ch. 8 / Stevens, Lewis & Johnson C
   FLARE          below 12 m main-wheel height: exponential flare hdot_cmd = -(h_w / tau_f + v_td)
                  with tau_f chosen for continuity at flare entry and v_td = 0.4 m/s (law target;
                  the achieved touchdown rate is higher because the vertical loop lags), plus a
-                 pitch feedforward of the commanded path-angle change, led by 1.5 s; the
+                 pitch feedforward of the commanded path-angle change, led by 1.5 s. The PI zero
+                 (K_ivf / K_vf = 0.2 rad/s) sits well below the flare loop's 1.3-1.6 rad/s
+                 oscillation frequency and the pitch cue may move at 6 deg/s; with the earlier
+                 K_ivf = 0.10 the integral dominated there and the loop oscillated in turbulence
+                 and landed hard (results/montecarlo_autoland.md). The
                  autothrottle holds speed down to 2 m, then retards to idle at contact; rudder
                  blends from the yaw damper to heading alignment (decrab) between 9 m and 2 m while LOC
                  keeps the track with up to 6 deg of bank (wing low)
@@ -55,7 +59,7 @@ GAINS = dict(
     K_V=0.08, K_iV=0.02,                     # autothrottle
     K_c=0.004, C_MAX=25 * D2R, K_chi=1.5,    # localiser (ground track)
     K_gs=0.25, HD_MIN=-5.0, HD_MAX=2.0,      # glideslope
-    K_vf=0.05, K_ivf=0.10, T_LEAD=1.5,       # flare: feedback, integral, path-lag lead [s]
+    K_vf=0.05, K_ivf=0.01, T_LEAD=1.5, TH_RATE_F=6 * D2R,   # flare: feedback, integral, path-lag lead [s], pitch-cue rate
     H_RETARD=2.0, H_FLARE=12.0, V_TD=0.4, H_DECRAB=9.0, K_dc=8.0, K_dcr=3.0, PHI_FLARE=6 * D2R,
     K_rc=0.05, K_rpsi=2.0, BRAKE=0.35,       # rollout
 )
@@ -290,7 +294,8 @@ class Autopilot:
                 if th_cmd == th_raw or (th_raw > TH_MAX and e_v < 0) or (th_raw < TH_MIN and e_v > 0):
                     self.I_v = clamp(self.I_v + (k["K_ivf"] if flare else k["K_iv"]) * e_v * dt, TH_MIN, TH_MAX)
             th_cmd = clamp(th_cmd, TH_MIN, TH_MAX)
-            th_cmd = self.th_cmd + clamp(th_cmd - self.th_cmd, -TH_RATE * dt, TH_RATE * dt)
+            thr_lim = (k["TH_RATE_F"] if self.vert == "FLARE" else TH_RATE) * dt
+            th_cmd = self.th_cmd + clamp(th_cmd - self.th_cmd, -thr_lim, thr_lim)
             self.th_cmd = th_cmd                    # flight-director pitch cue
             # ---- pitch attitude (PI + rate damping, anti-windup)
             e_th = th_cmd - m["theta"]
@@ -327,10 +332,24 @@ def rk4(model, x, ctrl, dt):
     return x + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
+def rk4_wind(model, x, ctrl, dt, W0, Wd):
+    """RK4 step with the wind linear in time over the step: W(t0 + c dt) = W0 + c dt Wd."""
+    def f(xx, c):
+        cc = dict(ctrl, wind=W0 + c * dt * Wd, wind_rate=Wd)
+        return model.derivative(0.0, xx, cc)
+    k1 = f(x, 0.0)
+    k2 = f(x + dt / 2 * k1, 0.5)
+    k3 = f(x + dt / 2 * k2, 0.5)
+    k4 = f(x + dt * k3, 1.0)
+    return x + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+
+
 def fly(model, x0, ap, t_end, dt=1 / 240, wind=None, ground=None, events=None, stop_at_touchdown=False,
         record_every=12):
     """Fixed-step closed-loop simulation (same structure as the browser loop): measure, AP
     update, thrust from the engine model at the current airspeed, one RK4 step.
+    wind: None, a steady NED vector, or a callable (t, x, dt, V_air) -> (W, dW/dt) such as
+    sixdof.turbulence.WindField, sampled once per step and held linear over it.
     events: {step index: callable(ap, m)} for mode changes. Returns (rows, x, info) where rows
     hold t, state and commands every record_every steps (12 -> 20 Hz)."""
     import numpy as np
@@ -338,22 +357,30 @@ def fly(model, x0, ap, t_end, dt=1 / 240, wind=None, ground=None, events=None, s
     rows = []
     n = int(round(t_end / dt))
     info = dict(touchdown=None)
+    unsteady = callable(wind)
+    W, Wd = (None, None)
     for i in range(n + 1):
-        m = measure(x, wind, ground)
+        if unsteady:
+            W, Wd = wind(i * dt, x, dt, measure(x, W if W is not None else np.zeros(3), ground)["V"])
+            m = measure(x, W, ground)
+        else:
+            W = wind
+            m = measure(x, wind, ground)
         if events and i in events:
             events[i](ap, m)
         wow = stop_at_touchdown is False and ground is not None and m["hw"] <= 0.0
         cmd = ap.update(m, dt, wow)
         rho = model.rho(-x[2])
         ctrl = dict(de=cmd["de"], da=cmd["da"], dr=cmd["dr"], thrust=thrust(cmd["throttle"], m["V"], rho))
-        if wind is not None:
-            ctrl["wind"] = wind
+        if W is not None and not unsteady:
+            ctrl["wind"] = W
         if i % record_every == 0:
-            rows.append(dict(t=i * dt, x=x.copy(), m=m, cmd=dict(cmd), ctrl=ctrl, fma=ap.fma(), thc=ap.th_cmd, phic=ap.phi_cmd, hdc=ap.hd_cmd))
+            rows.append(dict(t=i * dt, x=x.copy(), m=m, cmd=dict(cmd), ctrl=dict(ctrl, wind=W), fma=ap.fma(),
+                             thc=ap.th_cmd, phic=ap.phi_cmd, hdc=ap.hd_cmd))
         if stop_at_touchdown and ground is not None and m["hw"] <= 0.0:
-            info["touchdown"] = dict(t=i * dt, m=m, x=x.copy())
+            info["touchdown"] = dict(t=i * dt, m=m, x=x.copy(), wind=None if W is None else np.array(W))
             break
         if i == n:
             break
-        x = rk4(model, x, ctrl, dt)
+        x = rk4_wind(model, x, ctrl, dt, np.asarray(W, float), Wd) if unsteady else rk4(model, x, ctrl, dt)
     return rows, x, info

@@ -17,6 +17,9 @@ independent textbook linear model.
   click **ILS APR**, and it flies the approach, flare, decrab, touchdown and rollout hands-off.
 - **Analyse it (Python):** trim, numerical linearisation, modal analysis and scripted
   manoeuvres, with a [replay page](web/replay.html) for the validated time histories.
+- **Stress it:** Dryden turbulence, MIL-standard wind shear and 1-cosine gusts (validated
+  against the analytic spectra), and a 150-run Monte Carlo study of the autoland in crosswind
+  and turbulence ([results](#robustness-monte-carlo-autoland-study)).
 - **The same physics in both:** the browser flight model and autopilot are line-by-line ports
   of the Python code, and automated checks show they reproduce the Python trajectories, open
   and closed loop.
@@ -35,6 +38,7 @@ python -m venv .venv
 .venv\Scripts\python.exe validate.py        # verification cases, modes -> results/validation.md
 .venv\Scripts\python.exe -m pytest -q       # the same cases as automated tests
 .venv\Scripts\python.exe run_scenarios.py   # fly the manoeuvres -> results/*.csv, web/data.js
+.venv\Scripts\python.exe run_montecarlo.py  # autoland Monte Carlo study (about 8 min) -> results/montecarlo_autoland.*
 ```
 
 **Fly the simulator.** The page uses JavaScript modules, so serve the `web` folder rather than
@@ -95,8 +99,9 @@ alpha = 0, elevator = 0.
 
 ## Verification and validation
 
-`validate.py` writes [`results/validation.md`](results/validation.md). **62 of 62 cases pass**
-(41 open-loop model cases, 21 closed-loop flight-control cases, section 4).
+`validate.py` writes [`results/validation.md`](results/validation.md). **72 of 72 cases pass**
+(41 open-loop model cases, 9 turbulence-model cases, 22 closed-loop flight-control cases,
+sections 4 and 5).
 
 **1. Rigid-body dynamics against exact solutions**
 
@@ -151,12 +156,34 @@ The 5 deg pulse (right) shows the first visible nonlinear departure, in the phug
 | Dutch-roll damping, washout yaw damper on (linear lateral model + washout state) | 0.203 open loop -> **0.652** (requirement > 0.50); wn 2.39 -> 2.31 rad/s; all roots stable |
 | HDG +30 deg and ALT +50 m selected together at 53.381 m/s (nonlinear, RK4 1/240 s, 120 s) | altitude error 3.3e-4 m, heading error 4e-14 deg, airspeed error 3.5e-4 m/s; overshoot 0.23 m; inside 0.5 m / 0.2 deg from 26.2 s; no NaNs; surfaces still to 1.4e-3 deg over the last 30 s |
 | ALT +300 m with HDG +150 deg (both outer loops saturated for a long time) | max elevator 1.5 deg (stop 25), max pitch 4.4 deg, max bank 25.3 deg (limit 25), overshoot 0.12 m, error 6e-4 m at 180 s |
-| ILS from 3 nm final, 10 kt 90 deg crosswind, to main-wheel contact | **0.79 m** from the centreline (requirement < 3 m), sink **0.58 m/s = 114 ft/min** (requirement < 1.5 m/s), 1.08 deg crab left, 3.9 deg bank (wing low), localiser deviation below 0.04 m after 60 s, touchdown 156 m past the aiming point |
+| ILS from 3 nm final, 10 kt 90 deg crosswind, to main-wheel contact | **0.97 m** from the centreline (requirement < 3 m), sink **0.82 m/s = 162 ft/min** (requirement < 1.5 m/s), 1.04 deg crab left, 4.0 deg bank (wing low), localiser deviation below 0.04 m after 60 s, touchdown 121 m past the aiming point |
+| Same run: crab angle on the localiser against the analytic asin(Vw / V) | 8.225 deg against 8.213 deg (0.012 deg) |
 
 These are requirement checks of a controller designed for this model, not evidence about a real
-Navion autopilot. Extra runs of the same autoland (not part of `validate.py`): calm air 0.57 m/s
-on the centreline; crosswind from the left 0.58 m/s, 0.79 m (mirror image); 15 kt 0.61 m/s,
-1.19 m, with 5.95 deg bank at touchdown, at the 6 deg flare bank limit.
+Navion autopilot. Extra runs of the same autoland (not part of `validate.py`): calm air 0.75 m/s
+on the centreline; crosswind from the left 0.82 m/s, 0.97 m (mirror image); 15 kt 0.93 m/s,
+1.56 m, with 6.2 deg bank at touchdown, just past the 6 deg flare bank command limit.
+
+### 5. Turbulence model
+
+[`sixdof/turbulence.py`](sixdof/turbulence.py) implements the MIL-HDBK-1797 low-altitude Dryden
+model (translational components; the rotational gust terms are omitted), the MIL-F-8785C
+logarithmic wind profile W(h) = W20 ln(h/z0)/ln(20 ft/z0) with z0 = 0.15 ft, and the 1-cosine
+gust. The filters are discretised exactly: the result does not depend on the step size. The
+v and w filters use the closed-form process-noise covariance; forming it as P - Ad P Adᵀ
+loses about six significant digits at dt/T ~ 1e-3, so that shortcut is not used. Random
+numbers come from mulberry32 with Box-Muller, the same generator as the browser, so a seed
+gives the same turbulence in Python and in the simulator.
+
+| Check (4000 realisations x 600 s at h = 60 m, V = 36 m/s, W20 = 15 kt) | Result |
+|---|---|
+| Variance / sigma^2 for u, v, w (sigma_u = sigma_v = 1.19 m/s, sigma_w = 0.77 m/s) | 0.9994, 1.0022, 0.9994 (tolerance +-0.02) |
+| Autocorrelation at one scale length: u against exp(-1), v and w against e^-1 / 2 | 0.3683 vs 0.3681; 0.1858 vs 0.1842; 0.1770 vs 0.1767 |
+| Autocorrelation at two scale lengths, v and w (theory e^-2 (1 - 1) = 0) | 0.0016 and 0.0022 |
+| Unsteady-wind code path (wind piecewise linear over each RK4 step, gust rate in alpha-dot) with a constant wind, against the steady-wind path, 20 s closed loop | identical (difference 0) |
+
+With time-varying wind, the model's alpha-dot uses the air-relative acceleration
+v_dot + omega x (C W) - C dW/dt, so the alpha-dot derivatives also respond to the gust rate.
 
 What this does **not** prove: the comparisons check the equations, the implementation and their
 consistency with the published derivatives. They are not a comparison with Navion flight-test
@@ -176,7 +203,7 @@ Navion modes at sea level, 53.38 m/s (from the linearised nonlinear model):
 
 All modes are stable, and the spiral is very slowly convergent.
 
-Scenarios flown by `run_scenarios.py` (nonlinear; telemetry in `results/*.csv` and `web/data.js`, all six viewable in the [replay page](web/replay.html)):
+Scenarios flown by `run_scenarios.py` (nonlinear; telemetry in `results/*.csv` and `web/data.js`, all seven viewable in the [replay page](web/replay.html)):
 
 | Scenario | Duration | Key results |
 |---|---|---|
@@ -185,7 +212,8 @@ Scenarios flown by `run_scenarios.py` (nonlinear; telemetry in `results/*.csv` a
 | Rudder doublet +/-5 deg | 20 s | Dutch-roll oscillation, bank within +/-7 deg |
 | Released from a 60 deg bank, controls fixed | 120 s | Nonlinear spiral-and-dive: the stable spiral rolls out from 60 to 14 deg bank, speed peaks at 76.9 m/s and height loss reaches 209 m |
 | Autopilot: HDG +30 deg, ALT +50 m, SPD hold (closed loop, RK4 1/240 s) | 120 s | Captures 30.000 deg and +50.00 m at 53.381 m/s; 0.23 m altitude overshoot |
-| ILS approach from 3 nm, 10 kt crosswind (closed loop) | 160 s | 8.2 deg crab on the localiser, flare from 12 m, decrab, main-wheel contact 0.80 m left of the centreline at 0.58 m/s |
+| ILS approach from 3 nm, 10 kt crosswind (closed loop) | 160 s | 8.2 deg crab on the localiser, flare from 12 m, decrab, main-wheel contact 0.97 m left of the centreline at 0.82 m/s |
+| ILS approach, 10 kt at 20 ft with log shear, Dryden turbulence and a 1-cosine gust (Monte Carlo seed 3) | 158 s | About 15 deg crab at 3 nm (the wind there is 1.8 times W20), main-wheel contact 0.95 m left of the centreline at 1.21 m/s |
 
 ![Scenarios](results/scenarios.png)
 
@@ -208,7 +236,7 @@ in the style of Nelson Ch. 8:
 | SPD (autothrottle) | throttle = 0.08 (V_sel - V) + I, dI/dt = 0.02 (V_sel - V), 0..1 | uses the browser engine model, mirrored in `sixdof/engine.py` |
 | LOC | chi_cmd = course - 0.004 c (within 25 deg); phi_cmd = 1.5 wrap(chi_cmd - chi) | Tracks the **ground track**, not the heading, so the aircraft crabs into a crosswind with no steady centreline offset |
 | G/S | hdot_cmd = -V_g tan 3 deg + 0.25 (h_gs - h) | 3 deg path to the runway aiming point (300 m past the threshold), 70 kt |
-| FLARE (below 12 m main-wheel height) | hdot_cmd = -(h_w / tau_f + 0.4); tau_f set at flare entry for a continuous command; pitch feedforward of the commanded path-angle change, led by 1.5 s | Autothrottle holds speed to 2 m, then retards to idle. Rudder blends from the yaw damper to runway-heading alignment (decrab), dr = 8 (psi - course) + 3 r, between 9 m and 2 m; bank limited to 6 deg (wing low) |
+| FLARE (below 12 m main-wheel height) | hdot_cmd = -(h_w / tau_f + 0.4); tau_f set at flare entry for a continuous command; pitch feedforward of the commanded path-angle change, led by 1.5 s; PI on the sink-rate error, theta_cmd = 0.05 e + 0.01 integral(e) (zero at 0.2 rad/s), pitch cue rate-limited to 6 deg/s | Autothrottle holds speed to 2 m, then retards to idle. Rudder blends from the yaw damper to runway-heading alignment (decrab), dr = 8 (psi - course) + 3 r, between 9 m and 2 m; bank limited to 6 deg (wing low) |
 | ROLLOUT (main-gear weight on wheels) | nose lowered over 2 s, wings level, rudder/nose-wheel steering on cross-track and heading error, brakes ramp to 0.35 | Browser only: the Python model has no landing gear |
 
 Every PI loop uses conditional integration (no integration while its output is saturated in the
@@ -221,8 +249,21 @@ gain of about 0.1 rad per m/s, and the nonlinear runs agreed. The flare therefor
 feedback gain plus feedforward. The first flare designs touched down at 1.0-1.9 m/s because
 retarding the throttle at 12 m bled speed (36 -> 31 m/s), so the pitch-up went into angle of
 attack, not path. Keeping the autothrottle on to 2 m fixed that. The flare law's 0.4 m/s target
-is lower than the 0.58 m/s achieved, because the vertical loop lags. Removing an 8 deg crab in
-the last seconds needs a brisk yaw; blending the decrab in from 9 m with yaw-rate damping keeps
+is lower than the 0.82 m/s achieved, because the vertical loop lags.
+
+The Monte Carlo study (below) then showed that this flare, with an integral gain of 0.10 (twice
+the proportional gain), oscillated in turbulence: the pitch command swung by 6-8 deg with a
+period of about 4-5 s, the aircraft ballooned to +0.8 m/s, and the 3 deg/s pitch-cue limit
+then let it drop onto the runway (median 3.0 m/s). At that oscillation frequency (1.3-1.6
+rad/s) a PI with Ki/Kp = 2 rad/s adds 52-58 deg of phase lag, so the loop was lightly damped;
+steady air never excited it. A gain sweep (24 combinations, then 20 more on fresh seeds) set
+the integral to 0.01, which puts the PI zero at 0.2 rad/s, well below that frequency, and lets the pitch cue move at 6 deg/s in the flare. Raising
+the proportional gain made things worse, consistent with the short-period limit above, and
+removing the integral entirely let some runs float without touching down. The cost is a slightly
+firmer steady-air touchdown, 0.82 m/s instead of 0.58 m/s (the PI now adds only 7-9 deg of lag
+there).
+
+Removing an 8 deg crab in the last seconds needs a brisk yaw; blending the decrab in from 9 m with yaw-rate damping keeps
 the peak body rates near 5 deg/s (7.8 deg/s with an earlier 6 m blend).
 
 **Using it in the simulator.** The panel's Autopilot section has `AP` (also key `Z`), `FD`
@@ -249,13 +290,76 @@ When all three wheels are down and the air comes from behind for 2 s, the simula
 
 **Parking brake.** When autoland stops the aircraft it sets the parking brake (HUD: `BRK PARK`) and hands over. While it is set, each main wheel is held to the point where it stopped by the tyre's horizontal stiffness (100 kN/m per wheel, assumed) up to the full braking friction; beyond that it slides. This is static friction, which the smoothed rolling friction lacks. It holds the aircraft in 10 and 20 kt tailwinds and at full throttle. At 30 kt the non-physical reversed-flow push of the linear model exceeds full braking, so the aircraft still slides; that case is outside the flight model. Advancing the throttle releases the brake.
 
-Turbulence uses `Math.random`. Add `?seed=N` to the page address (for example `index.html?seed=1`) for a repeatable gust sequence.
+Turbulence uses a random seed. Add `?seed=N` to the page address (for example `index.html?seed=1`) for a repeatable sequence; it is the same turbulence as the Python model with that seed.
 
-Browser check (headless Edge, Innsbruck runway 08, `Y` then `ILS APR`, crosswind 10 kt from 90
-deg right): touchdown 117 ft/min, on the centreline (0.0 m), 198 m past the aiming point;
-rollout on the centreline (0.00 m); stopped 941 m along the 1995 m runway. With light
-turbulence: 100 ft/min, 0.1 m. With 15 kt and moderate turbulence: 137 ft/min, 0.1 m. These
-runs are a smoke test, not part of the automated checks.
+Browser check (headless Edge, Innsbruck runway 08, `Y` then `ILS APR`, wind at 20 ft 90 deg
+from the right, `?seed=5` / `6`), with the Dryden turbulence and MIL wind profile:
+
+- 10 kt, no turbulence: touchdown 154 ft/min, 0.3 m left of the centreline, 151 m past the
+  aiming point; autoland completed and stopped on the runway.
+- 10 kt, light turbulence: 189 ft/min (smooth), 0.5 m left; autoland completed.
+- 15 kt, moderate turbulence: 493 ft/min (graded hard), 1.0 m left; autoland completed.
+- 20 kt, severe turbulence (`?seed=7`): 802 ft/min, a crash (gear limit about 700 ft/min).
+
+Before the flare retune the light-turbulence run landed at 421 ft/min and the moderate one
+crashed at 712 ft/min. The Monte Carlo study covers light turbulence (15-20 kt); moderate and
+severe turbulence are beyond what this autoland handles reliably. Earlier browser figures
+(100-140 ft/min in turbulence) came from the old, milder model, whose wind near the runway was
+about 0.4 times the slider value. These runs are a smoke test, not part of the automated checks.
+
+## Robustness: Monte Carlo autoland study
+
+`run_montecarlo.py` flies the ILS autoland (the validated case above) 150 times: crosswinds of
+0, 5, 10, 15 and 20 kt at 20 ft from the right, 30 seeds each. Each run has:
+
+- the MIL-F-8785C log wind profile (the wind at the 291 m start height is 1.8 x W20);
+- Dryden turbulence with intensity from max(W20, 15 kt), so at least the standard's "light" level;
+- one random 1-cosine gust (lateral or vertical, 0-6 m/s, 30-120 m long, starting 10-120 m up).
+
+Results: [`results/montecarlo_autoland.md`](results/montecarlo_autoland.md), every run in
+[`results/montecarlo_autoland.csv`](results/montecarlo_autoland.csv).
+
+| W20 [kt] | Meets autoland spec (offset <= 3 m, sink <= 1.5 m/s) | Within runway and structural limits | Mean / max offset [m] | Mean / max sink [m/s] |
+|---|---|---|---|---|
+| 0 | 28 / 30 (95 % CI 79-98 %) | 30 / 30 (89-100 %) | 0.15 / 0.53 | 1.04 / 1.62 |
+| 5 | 27 / 30 (74-97 %) | 30 / 30 (89-100 %) | 0.44 / 0.87 | 1.01 / 1.79 |
+| 10 | 27 / 30 (74-97 %) | 30 / 30 (89-100 %) | 0.81 / 1.49 | 0.98 / 1.60 |
+| 15 | 29 / 30 (83-99 %) | 30 / 30 (89-100 %) | 1.27 / 2.22 | 0.94 / 1.59 |
+| 20 | 20 / 30 (49-81 %) | 29 / 30 (83-99 %) | 1.56 / 3.02 | 1.30 / 2.02 |
+
+![Monte Carlo autoland results](results/montecarlo_autoland.png)
+
+Landing criteria (my choices, in `sixdof/montecarlo.py`):
+
+- **Autoland spec:** the requirement of the validation case (centreline offset <= 3 m, sink
+  <= 1.5 m/s), touching down between 300 m before and 600 m past the aiming point.
+- **Within limits:** offset <= 21 m (45 m runway, minus half the main-gear track), sink below
+  the CS-23.473 limit descent velocity 4.4 (W/S)^0.25 ft/s = 2.64 m/s for the Navion,
+  bank <= 10 deg (wing-tip clearance), crab <= 5 deg, same touchdown zone.
+
+What it shows (with the retuned flare; see [Flight control system](#flight-control-system)):
+
+- **131 of 150 runs meet the autoland spec and 149 of 150 are within limits.** The median sink
+  rate is 1.05 m/s, the worst 2.02 m/s; none exceeds the CS-23 limit descent velocity. Before
+  the retune 22 of 150 met spec and 62 were within limits (median sink 3.0 m/s, 42 runs above
+  the browser's 3.6 m/s crash threshold).
+- **Tuning bias:** seeds 1-20 were used in the gain sweeps. On the untouched seeds 21-30, 41 of
+  50 runs meet spec (82 %), against 90 of 100 on seeds 1-20, so the headline rate is somewhat
+  optimistic.
+- **20 kt is the weak point.** 10 of 30 runs exceed 1.5 m/s, and the one run outside limits
+  (seed 20) touches down 3.02 m from the centreline at 10.7 deg bank: the wing-low correction
+  saturates the 6 deg flare bank command and overshoots it in gusts.
+- **What caused the original hard landings.** Rerunning seeds with one disturbance at a time
+  showed that the 1-cosine gusts and lateral (v) turbulence barely mattered; the longitudinal (u)
+  and vertical (w) components each raised the sink rate to 1.2-2.4 m/s by exciting the
+  lightly damped flare loop described in the design notes.
+- **Sensitivity:** with the vertical scale length floored at the wing span (L_w >= 10.2 m),
+  which removes the shortest near-ground gusts, the results are similar (25, 28 and 18 of 30 meet
+  spec at 0, 10 and 20 kt), so they do not hinge on the point-aircraft treatment of those gusts.
+
+This is a robustness test of a controller designed for this model, not a certification-style
+autoland assessment. 30 runs per condition give wide confidence intervals (shown). The
+turbulence is translational Dryden at the centre of gravity with quasi-steady aerodynamics.
 
 ## Interactive simulator
 
@@ -272,7 +376,7 @@ against Navion data.
 | Engine and propeller | Thrust = throttle x min(static cap x sigma, eta_p P lapse / V), with Gagg-Ferrar power lapse sigma - (1 - sigma)/7.55 | P = 205 hp (Continental E-185 take-off rating), eta_p = 0.80, static thrust 2.9 kN |
 | Landing gear | Three spring-damper struts with tanh-smoothed rolling, braking and side friction; nose-wheel steering linked to the rudder pedals | Nose 1.9 m ahead of the CG, mains 0.35 m behind, track 2.6 m, 1.15 m below the CG; k = 40/70 kN/m; mu = 0.025 rolling, 0.55 braking, 0.7 side |
 | Control travel | Elevator +/-25 deg, aileron +/-15 deg, rudder +/-25 deg; elevator trim +/-10 deg | |
-| Wind and turbulence | Steady wind with a logarithmic profile near the ground, plus first-order Gauss-Markov gusts (time constant 2 s, sigma up to 4 m/s). Aerodynamics use the air-relative velocity, and alpha-dot uses the air-relative accelerations (v_dot + omega x w_body for a steady wind) | Simplified; not a Dryden or von Karman spectrum |
+| Wind and turbulence | The wind slider sets the wind at 20 ft (W20); the MIL-F-8785C log profile scales it with height (1.8 x W20 at 300 m). Turbulence is the validated Dryden model of `sixdof/turbulence.py` (`web/js/turbulence.js`), with light, moderate and severe meaning the standard's 15, 30 and 45 kt reference winds. The wind is held linear over each RK4 step, and alpha-dot uses the air-relative acceleration including the gust rate | Before this change the wind was referred to 300 m (about 0.4 x the slider value near the runway) and the turbulence was a simplified first-order gust model |
 | Crash and touchdown logic | Checked at every 1/240 s physics step, so independent of the display refresh rate. Crash if airframe points touch the ground or sink rate exceeds 3.6 m/s (about 700 ft/min) at gear contact. Touchdowns are graded by the peak sink rate of the wheel(s) that touched first, over the first 0.25 s of contact, and by position relative to the aiming point | |
 | Integration | Classical RK4 at a fixed 1/240 s step, in real time | |
 
@@ -283,7 +387,7 @@ where the linear model stops being credible.
 ### Browser model vs Python model
 
 `node tests/js/check_model.mjs` writes [`results/js_port_check.md`](results/js_port_check.md).
-**58 of 58 checks pass.**
+**64 of 64 checks pass.**
 
 | Check | Result (largest difference) |
 |---|---|
@@ -292,7 +396,8 @@ where the linear model stops being credible.
 | All four scenarios again at the real-time step of 1/240 s | attitude 2.4e-6 deg, airspeed 4.0e-7 m/s, height 2.3e-6 m, position 5.9e-5 m |
 | Steady 15 m/s wind, 60 deg bank release, 60 s: motion relative to the air vs still air (Galilean invariance) | attitude 3.2e-11 deg, air-relative velocity 1.6e-11 m/s (before the alpha-dot wind correction: 1.65 deg and 0.79 m/s) |
 | Closed loop: autopilot HDG +30 deg / ALT +50 m with autothrottle, `autopilot.js` + `physics.js` vs `autopilot.py` + `model.py`, RK4 1/240 s, 120 s | attitude 4.6e-14 deg, airspeed 3.6e-14 m/s, height 1.1e-14 m, position 5.7e-13 m, surface commands 1.7e-14 deg |
-| Closed loop: crosswind ILS approach from 3 nm to main-wheel contact (LOC, G/S, flare, decrab, steady 10 kt crosswind) | 3210 samples; attitude 2.2e-11 deg, airspeed 1.4e-11 m/s, height 1.6e-11 m, position 1.6e-10 m, commands 5.3e-11 deg; JS touchdown 0.79 m, 0.58 m/s |
+| Closed loop: crosswind ILS approach from 3 nm to main-wheel contact (LOC, G/S, flare, decrab, steady 10 kt crosswind) | 3189 samples; attitude 2.1e-11 deg, airspeed 1.4e-11 m/s, height 1.6e-11 m, position 1.6e-10 m, commands 5.2e-11 deg; JS touchdown 0.97 m, 0.82 m/s |
+| Closed loop with Dryden turbulence, log shear and a 1-cosine gust (W20 10 kt, seed 3), `turbulence.js` vs `turbulence.py`, 3 nm to main-wheel contact | 3169 samples; attitude 2.6e-11 deg, airspeed 1.4e-11 m/s, height 1.8e-11 m, position 1.8e-10 m, commands 7.8e-11 deg |
 | Parked on the gear: strut loads sum to the weight; nose-wheel load matches the moment balance at the settled pitch angle (0.73 deg) | 1.1e-9 N and 4.8e-7 N |
 | Engine model formulas | exact |
 
@@ -328,15 +433,22 @@ same vertex grids that are drawn, so the wheels touch what you see.
 - Body axes are taken as the reference stability axes, so derivatives are not re-resolved at
   large alpha.
 - Python model: thrust is constant in the open-loop cases; the closed-loop (autopilot) runs
-  use the assumed engine model. It accepts an optional steady wind, but has no turbulence and
-  no landing gear. The browser simulator adds an engine, landing gear, wind and turbulence (see
+  use the assumed engine model. It accepts steady or time-varying wind (turbulence, gusts,
+  shear) but has no landing gear.
+- Turbulence: translational Dryden components only, applied at the centre of gravity with
+  quasi-steady aerodynamics. There is no spanwise averaging, no unsteady-lift (Sears/Kussner)
+  attenuation and no rotational gust terms. Near the ground the standard's vertical scale length
+  (L_w = h, floored at 10 ft) is shorter than the span; the Monte Carlo sensitivity run shows
+  the landing results do not depend on this. The browser simulator adds an engine, landing gear, wind and turbulence (see
   above); those additions are assumptions and are not validated against Navion data.
 - Autopilot: gains are hand-tuned for this model near 53 m/s cruise and the 70 kt approach,
   with perfect sensors and no actuator dynamics. The ILS is synthetic and geometric (no beam
   noise, no angular beam widening), with a fixed 3 deg glideslope to every runway end. The
   Python autoland check ends at main-wheel contact; flare-to-rollout with the gear is only
   smoke-tested in the browser. At 15 kt crosswind the touchdown bank reaches the 6 deg flare
-  limit, so stronger crosswinds would need a different decrab strategy. The flight director and FMA are simplified, not a certified layout.
+  limit, so stronger crosswinds would need a different decrab strategy. In light turbulence
+  the retuned flare meets the 1.5 m/s spec in 131 of 150 Monte Carlo runs (82 % on seeds not used
+  for tuning); moderate turbulence still gives hard landings and severe turbulence can crash it. The flight director and FMA are simplified, not a certified layout.
 - No engine or actuator dynamics; no propeller torque, P-factor or slipstream; no flaps; the
   gear has no effect on drag.
 - Flat, non-rotating Earth (fine for these short, low-speed flights).
@@ -359,11 +471,15 @@ sixdof/model.py        stability-derivative aerodynamics, alpha-dot handling
 sixdof/analysis.py     trim, linearisation, analytic linear model, modes, integration
 sixdof/autopilot.py    flight control system: yaw damper, attitude, HDG, ALT, SPD, ILS autoland
 sixdof/engine.py       engine/propeller thrust (as web/js/physics.js), closed-loop runs only
+sixdof/turbulence.py   Dryden turbulence, wind shear, 1-cosine gust (MIL-HDBK-1797 / MIL-F-8785C)
+sixdof/montecarlo.py   autoland Monte Carlo runs and landing criteria
 sixdof/validation.py   verification cases
 run_scenarios.py       manoeuvres -> CSV, web/data.js, plots
+run_montecarlo.py      autoland Monte Carlo study -> results/montecarlo_autoland.*
 web/index.html         interactive 3D simulator (Three.js)
 web/js/physics.js      browser flight model (port of sixdof/ + engine, gear, wind)
 web/js/autopilot.js    browser flight control system (port of sixdof/autopilot.py)
+web/js/turbulence.js   browser turbulence and wind shear (port of sixdof/turbulence.py)
 web/js/terrain.js      streamed elevation + imagery quadtree
 web/js/runway.js       runway geometry, markings, lights, PAPI, terrain flattening
 web/js/sky.js          sky, sun, clouds

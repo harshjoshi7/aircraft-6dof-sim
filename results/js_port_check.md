@@ -45,15 +45,21 @@
 | Autopilot HDG/ALT: max height error | 1.0658141e-14 | 0.0000000 | 1.07e-14 m | 0.000001 | PASS |  |
 | Autopilot HDG/ALT: max horizontal position error | 5.7126929e-13 | 0.0000000 | 5.71e-13 m | 0.00001 | PASS |  |
 | Autopilot HDG/ALT: max surface command error | 1.6542323e-14 | 0.0000000 | 1.65e-14 deg | 0.000001 | PASS | de, da, dr |
-| ILS crosswind autoland (closed loop, 1/240 s): samples compared | 3210.0000 | 3210.0000 | 0.00e+0  | 0 | PASS | 3 nm final to main-wheel contact, 20 Hz |
-| ILS autoland: samples in JS run equal Python | 3210.0000 | 3210.0000 | 0.00e+0  | 0 | PASS |  |
-| ILS autoland: max attitude error | 2.1645796e-11 | 0.0000000 | 2.16e-11 deg | 0.000001 | PASS | web/js/autopilot.js vs sixdof/autopilot.py |
+| ILS crosswind autoland (closed loop, 1/240 s): samples compared | 3189.0000 | 3189.0000 | 0.00e+0  | 0 | PASS | 3 nm final to main-wheel contact, 20 Hz |
+| ILS autoland: samples in JS run equal Python | 3189.0000 | 3189.0000 | 0.00e+0  | 0 | PASS |  |
+| ILS autoland: max attitude error | 2.1437074e-11 | 0.0000000 | 2.14e-11 deg | 0.000001 | PASS | web/js/autopilot.js vs sixdof/autopilot.py |
 | ILS autoland: max airspeed error | 1.4019008e-11 | 0.0000000 | 1.40e-11 m/s | 1e-7 | PASS |  |
 | ILS autoland: max height error | 1.6200374e-11 | 0.0000000 | 1.62e-11 m | 0.000001 | PASS |  |
 | ILS autoland: max horizontal position error | 1.6099797e-10 | 0.0000000 | 1.61e-10 m | 0.00001 | PASS |  |
-| ILS autoland: max surface command error | 5.2639004e-11 | 0.0000000 | 5.26e-11 deg | 0.000001 | PASS | de, da, dr |
-| ILS autoland (JS): centreline offset at touchdown | 0.79100957 | 0.0000000 | 7.91e-1 m | 3 | PASS | requirement < 3 m |
-| ILS autoland (JS): sink rate at touchdown | 0.58122720 | 0.0000000 | 5.81e-1 m/s | 1.5 | PASS | requirement < 1.5 m/s |
+| ILS autoland: max surface command error | 5.1677884e-11 | 0.0000000 | 5.17e-11 deg | 0.000001 | PASS | de, da, dr |
+| ILS autoland (JS): centreline offset at touchdown | 0.97439865 | 0.0000000 | 9.74e-1 m | 3 | PASS | requirement < 3 m |
+| ILS autoland (JS): sink rate at touchdown | 0.82470115 | 0.0000000 | 8.25e-1 m/s | 1.5 | PASS | requirement < 1.5 m/s |
+| Turbulent ILS autoland (closed loop, 1/240 s): samples in JS run equal Python | 3169.0000 | 3169.0000 | 0.00e+0  | 0 | PASS | W20 10 kt, seed 3, Dryden + shear + 1-cosine gust |
+| Turbulent autoland: max attitude error | 2.6471270e-11 | 0.0000000 | 2.65e-11 deg | 0.000001 | PASS | web/js/turbulence.js vs sixdof/turbulence.py |
+| Turbulent autoland: max airspeed error | 1.3784529e-11 | 0.0000000 | 1.38e-11 m/s | 1e-7 | PASS |  |
+| Turbulent autoland: max height error | 1.8019364e-11 | 0.0000000 | 1.80e-11 m | 0.000001 | PASS |  |
+| Turbulent autoland: max horizontal position error | 1.8210570e-10 | 0.0000000 | 1.82e-10 m | 0.00001 | PASS |  |
+| Turbulent autoland: max surface command error | 7.8278717e-11 | 0.0000000 | 7.83e-11 deg | 0.000001 | PASS | de, da, dr |
 | Parked: sum of strut loads = weight [N] | 12232.609 | 12232.609 | 1.12e-9 N | 1.2232609441966373 | PASS | after 20 s settling |
 | Parked: nose-wheel load = W a_main/(a_nose + a_main) [N] | 1822.8603 | 1822.8603 | 4.78e-7 N | 1.2232609441966373 | PASS | statics, settled pitch 0.73 deg |
 | Parked: left = right main load [N] | 5204.8746 | 5204.8746 | 0.00e+0 N | 0.001 | PASS |  |
@@ -63,4 +69,4 @@
 | Maximum level speed at sea level (information) | 65.55 m/s = 127 kt | - | - | - | INFO | assumed engine + Nelson polar |
 | Lift-off speed at alpha_ref = 12 deg (information) | 29.53 m/s = 57 kt | - | - | - | INFO | linear CL |
 
-**58 passed, 0 failed.**
+**64 passed, 0 failed.**

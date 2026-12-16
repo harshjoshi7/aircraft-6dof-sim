@@ -30,6 +30,10 @@ Optional steady wind: ctrl["wind"] = NED velocity of the air [m/s] (exogenous in
 web/js/physics.js). Aerodynamics then use the air-relative velocity v - C w, and alpha_dot
 uses the air-relative accelerations v_dot + omega x (C w). Without the key the code path and
 results are exactly those of the still-air model.
+Time-varying wind (turbulence, gusts, shear): ctrl["wind_rate"] = dW/dt in NED [m/s^2]; the
+air-relative acceleration then also subtracts C dW/dt, so alpha_dot (and the CLadot, Cmadot
+terms) see the gust-induced change in angle of attack. sixdof.autopilot.fly passes the wind
+as piecewise linear over each RK4 step (wind at each stage time, constant rate).
 """
 import numpy as np
 
@@ -86,6 +90,9 @@ class AircraftModel:
             wb = dcm_body_from_ned(x[9:13]) @ np.asarray(wind, float)
             u, w = u - wb[0], w - wb[2]
             owb = np.cross(x[6:9], wb)             # steady wind: d(w_b)/dt = -omega x w_b
+            rate = ctrl.get("wind_rate")
+            if rate is not None:                   # unsteady wind: d(w_b)/dt = -omega x w_b + C dW/dt
+                owb = owb - dcm_body_from_ned(x[9:13]) @ np.asarray(rate, float)
         adot = 0.0
         for _ in range(20):
             F, M, _ = self.aero(x, ctrl, adot)

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { NAVION, LIMITS, AIRFRAME_POINTS, rk4, gearForces, aero, thrust, isa, dcm, eulerFromQuat, quatFromEuler, trimLevel, G0 } from "./physics.js";
+import { NAVION, LIMITS, AIRFRAME_POINTS, rk4, rk4Wind, gearForces, aero, thrust, isa, dcm, eulerFromQuat, quatFromEuler, trimLevel, G0 } from "./physics.js";
 import { GeoFrame, curvatureDrop } from "./geo.js";
 import { Terrain } from "./terrain.js";
 import { Runway } from "./runway.js";
@@ -10,7 +10,8 @@ import { buildNavion, animateNavion } from "./aircraft3d.js";
 import { Hud } from "./hud.js";
 import { PilotInput } from "./controls.js";
 import { Autopilot, measure as apMeasure, wrap } from "./autopilot.js";
-import { AUTOLAND_STOP, stopTimer, AP_TARGET, parseTarget, reversedFlowTimer, REVERSED_FLOW, seededRandom } from "./aplogic.js";
+import { AUTOLAND_STOP, stopTimer, AP_TARGET, parseTarget, reversedFlowTimer, REVERSED_FLOW } from "./aplogic.js";
+import { WindField } from "./turbulence.js";
 
 const D2R = Math.PI / 180, DT = 1 / 240, KT = 0.514444;
 const $ = id => document.getElementById(id);
@@ -39,7 +40,7 @@ const S = {
   ap: null, frame: null, terrain: null, runway: null, end: 0,
   x: null, t: 0, acc: 0, paused: false, crashed: false, gearUp: false,
   cam: "chase", camModes: ["chase", "cockpit", "tower", "orbit"], look: [0, 0],
-  wind: [0, 0, 0], gust: [0, 0, 0], turb: 0, contacts: [], airborneFor: 0, message: null, msgUntil: 0,
+  wind: [0, 0, 0], turb: 0, contacts: [], airborneFor: 0, message: null, msgUntil: 0,
   rec: [], nextRecT: 0, td: null, lastV: 0, Vtrend: 0, showHud: true, diag: {}, nz: 1,
   apOn: false, fdOn: false, apDiscAt: -1e9,
 };
@@ -90,10 +91,9 @@ function resetOnApproach() {
   const V = 75 * KT, tr = trimLevel(V, h, hdg);
   S.x = tr.x.slice();
   S.x[0] = aim.N - d * Math.cos(hdg); S.x[1] = aim.E - d * Math.sin(hdg); S.x[2] = -h;
-  // trim is solved in still air; add the steady wind so the airspeed starts at the trimmed value
-  const C = dcm(S.x), w = S.wind;
+  // trim is solved in still air; add the mean wind at this height so the airspeed starts at the trimmed value
+  const C = dcm(S.x), w = S.wf.mean(h - aim.h);
   for (let i = 0; i < 3; i++) S.x[3 + i] += C[3 * i] * w[0] + C[3 * i + 1] * w[1] + C[3 * i + 2] * w[2];
-  S.gust = [0, 0, 0];
   input.trim = tr.de; input.throttle = Math.min(1, tr.thrust / thrust(1, V, isa(h).rho)); S.gearUp = false;
   afterReset("3 nm final, runway " + (S.end === 0 ? S.ap.le.id : S.ap.he.id), "Trimmed for level flight: reduce throttle to start down the glide path. PAPI on the left: two white, two red");
 }
@@ -126,11 +126,18 @@ function applySky() {
   S.runway.setLightLevel(sky.night);
 }
 function applyClouds() { const c = +$("clouds").value; $("cloudLbl").textContent = `${Math.round(c * 100)} %`; sky.setClouds(c, S.runway.hA + 1400); }
+// Turbulence seed: random, or fixed with ?seed=N in the URL (repeatable runs; same turbulence as Python with that seed)
+const seedParam = new URLSearchParams(location.search).get("seed");
+let windSeed = seedParam !== null && Number.isFinite(+seedParam) ? +seedParam : Math.floor(Math.random() * 4294967296);
 function applyWind() {
   const spd = +$("wspd").value * KT, dir = +$("wdir").value * D2R;
   $("windLbl").textContent = `${String(+$("wdir").value).padStart(3, "0")}° / ${$("wspd").value} kt`;
-  S.wind = [-spd * Math.cos(dir), -spd * Math.sin(dir), 0];       // wind FROM dir, NED velocity of the air
+  S.wind = [-spd * Math.cos(dir), -spd * Math.sin(dir), 0];       // wind FROM dir at 20 ft (W20), NED velocity of the air
   S.turb = +$("turb").value; $("turbLbl").textContent = ["none", "light", "moderate", "severe"][Math.round(S.turb * 3)];
+  // Dryden intensity from the MIL-HDBK-1797 reference winds: light 15 kt, moderate 30 kt, severe 45 kt at 20 ft
+  const turbW20 = S.turb * 45 * KT;
+  if (!S.wf || S.wf.turbW20 !== turbW20) S.wf = new WindField({ W20: S.wind, turbW20, seed: windSeed });
+  else S.wf.W20 = S.wind;
 }
 $("time").oninput = applySky; $("clouds").oninput = applyClouds;
 ["wspd", "wdir", "turb"].forEach(id => $(id).oninput = applyWind);
@@ -275,18 +282,13 @@ function updateParkAnchors() {
   for (const k of S.contacts) if (k.name !== "nose" && (!env.anchors[k.name] || k.slip)) env.anchors[k.name] = [k.N, k.E];
   for (const n of Object.keys(env.anchors)) if (!S.contacts.some(k => k.name === n)) delete env.anchors[n];
 }
-// Turbulence random source: Math.random, or a fixed sequence with ?seed=N in the URL (reproducible runs).
-const seedParam = new URLSearchParams(location.search).get("seed");
-let rand = seedParam !== null && Number.isFinite(+seedParam) ? seededRandom(+seedParam) : Math.random;
-function gaussian() { return Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand()); }
 
 function step(c) {
-  // turbulence: first-order Gauss-Markov gusts (tau 2 s), sigma 0-4 m/s; weaker near the ground
+  // wind: MIL-F-8785C log profile from the 20 ft wind, Dryden turbulence (sixdof/turbulence.py port),
+  // held linear over the RK4 step so alpha-dot sees the gust rate
   const agl = -S.x[2] - displayGround(S.x[0], S.x[1]);    // turbulence and wind-shear height only
-  const sig = S.turb * 4 * Math.min(1, Math.max(0.2, agl / 300)), tau = 2;
-  for (let i = 0; i < 3; i++) S.gust[i] += -S.gust[i] / tau * DT + sig * (i === 2 ? 0.6 : 1) * Math.sqrt(2 * DT / tau) * gaussian();
-  const shear = Math.min(1, Math.max(0.35, Math.log(Math.max(agl, 0.5) / 0.05) / Math.log(300 / 0.05)));  // log wind profile
-  env.wind = [S.wind[0] * shear + S.gust[0], S.wind[1] * shear + S.gust[1], S.gust[2]];
+  const ws = S.wf.sample(S.x, dcm(S.x), DT, airspeed(), agl);
+  env.wind = ws.W;
   env.gearUp = S.gearUp;
   if (S.apOn || S.fdOn) {
     const wow = S.contacts.some(k => k.name !== "nose");
@@ -299,7 +301,7 @@ function step(c) {
   const V = airspeed();
   c.thrust = thrust(input.throttle, V, isa(-S.x[2]).rho);
   if (S.t >= S.nextRecT - 1e-9) { record(c); S.nextRecT += 0.05; }   // 20 Hz in simulation time
-  S.x = rk4(S.x, c, env, DT);
+  S.x = rk4Wind(S.x, c, env, DT, ws.W, ws.rate);
   S.t += DT;
   checkGround(c);
   updateParkAnchors();
@@ -529,5 +531,5 @@ if (innerWidth < 900) $("panel").classList.add("collapsed");   // keep the view 
 setAirport(0);
 setCam("chase");
 requestAnimationFrame(frame);
-window.__setSeed = n => { rand = seededRandom(n); };
+window.__setSeed = n => { windSeed = n; S.wf = new WindField({ W20: S.wind, turbW20: S.turb * 45 * KT, seed: n }); };
 window.__sim = S; window.__input = input; window.__euler = () => eulerFromQuat(S.x); window.__ap = () => ap;   // for automated checks

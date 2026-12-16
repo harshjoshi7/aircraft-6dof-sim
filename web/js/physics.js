@@ -204,6 +204,9 @@ export function derivative(x, ctrl, env) {
   if (env && env.wind) {
     const wb = mulC(dcm(x), env.wind); u -= wb[0]; w -= wb[2];
     owb = cross([x[6], x[7], x[8]], wb);
+    if (env.windRate) {                       // unsteady wind: d(w_b)/dt = -omega x w_b + C dW/dt
+      const wr = mulC(dcm(x), env.windRate); owb = [owb[0] - wr[0], owb[1] - wr[1], owb[2] - wr[2]];
+    }
   }
   let adot = 0;
   for (let i = 0; i < 20; i++) {
@@ -229,6 +232,18 @@ export function rk4(x, ctrl, env, dt) {
   const k2 = derivative(add(x, k1, dt / 2), ctrl, env);
   const k3 = derivative(add(x, k2, dt / 2), ctrl, env);
   const k4 = derivative(add(x, k3, dt), ctrl, env);
+  return x.map((v, i) => v + dt / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]));
+}
+
+// RK4 step with the wind linear in time over the step (turbulence, gusts, shear), as
+// sixdof/autopilot.rk4_wind: wind W0 + c dt rate at each stage, constant rate.
+export function rk4Wind(x, ctrl, env, dt, W0, rate) {
+  const add = (a, b, s) => a.map((v, i) => v + s * b[i]);
+  const E = c => ({ ...env, wind: W0.map((v, i) => v + c * dt * rate[i]), windRate: rate });
+  const k1 = derivative(x, ctrl, E(0));
+  const k2 = derivative(add(x, k1, dt / 2), ctrl, E(0.5));
+  const k3 = derivative(add(x, k2, dt / 2), ctrl, E(0.5));
+  const k4 = derivative(add(x, k3, dt), ctrl, E(1));
   return x.map((v, i) => v + dt / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]));
 }
 

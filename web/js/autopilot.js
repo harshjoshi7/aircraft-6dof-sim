@@ -19,7 +19,7 @@ export const GAINS = {
   K_V: 0.08, K_iV: 0.02,                     // autothrottle
   K_c: 0.004, C_MAX: 25 * D2R, K_chi: 1.5,   // localiser (ground track)
   K_gs: 0.25, HD_MIN: -5.0, HD_MAX: 2.0,     // glideslope
-  K_vf: 0.05, K_ivf: 0.10, T_LEAD: 1.5,      // flare: feedback, integral, path-lag lead [s]
+  K_vf: 0.05, K_ivf: 0.01, T_LEAD: 1.5, TH_RATE_F: 6 * D2R,   // flare: feedback, integral, path-lag lead [s], pitch-cue rate
   H_RETARD: 2.0, H_FLARE: 12.0, V_TD: 0.4, H_DECRAB: 9.0, K_dc: 8.0, K_dcr: 3.0, PHI_FLARE: 6 * D2R,
   K_rc: 0.05, K_rpsi: 2.0, BRAKE: 0.35,      // rollout
 };
@@ -226,7 +226,8 @@ export class Autopilot {
           this.I_v = clamp(this.I_v + (flare ? k.K_ivf : k.K_iv) * e_v * dt, TH_MIN, TH_MAX);
       }
       th_cmd = clamp(th_cmd, TH_MIN, TH_MAX);
-      th_cmd = this.th_cmd + clamp(th_cmd - this.th_cmd, -TH_RATE * dt, TH_RATE * dt);
+      const thr_lim = (this.vert === "FLARE" ? k.TH_RATE_F : TH_RATE) * dt;
+      th_cmd = this.th_cmd + clamp(th_cmd - this.th_cmd, -thr_lim, thr_lim);
       this.th_cmd = th_cmd;                      // flight-director pitch cue
       // ---- pitch attitude (PI + rate damping, anti-windup)
       const e_th = th_cmd - m.theta;
