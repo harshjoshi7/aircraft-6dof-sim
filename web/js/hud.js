@@ -9,14 +9,17 @@ export class Hud {
   resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.c.width = innerWidth * dpr; this.c.height = innerHeight * dpr; this.dpr = dpr;
+    // phones: the map credits sit at the bottom edge (index.html, max-width 700px); keep the instruments above them
+    this.foot = innerWidth <= 700 ? document.getElementById("attrib").offsetHeight + 8 : 0;
   }
   draw(s) {
     const g = this.g, dpr = this.dpr, W = this.c.width / dpr, H = this.c.height / dpr;
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
     if (!s.show) return;
-    const compact = W < 900;
-    const size = compact ? 150 : 200;
-    const cx = W / 2, cy = H - size / 2 - 52;
+    const compact = W < 900, narrow = W <= 700;
+    const size = compact ? Math.min(150, W - 240) : 200;
+    const base = H - (narrow ? this.foot + 46 : 0);      // narrow: room for the credits and a two-row readout strip
+    const cx = W / 2, cy = base - size / 2 - 52;
     this.attitude(cx, cy, size, s.phi, s.theta, s.fpa, s.fd);
     this.tape(cx - size / 2 - 52, cy, size, s.V * KT, 10, "KT", s.Vtrend * KT, true, s.speedBugs);
     this.tape(cx + size / 2 + 52, cy, size, s.hMSL * FTm, 100, "FT", 0, false, s.altBugs);
@@ -37,9 +40,10 @@ export class Hud {
       ["TRIM", `${(s.trim / D).toFixed(1)}°`], ["BRK", s.park ? "PARK" : s.brake > 0 ? "ON" : "off"], ["GEAR", s.gearUp ? "UP" : "DOWN"],
     ];
     g.font = "600 12px ui-monospace, Consolas, monospace"; g.textBaseline = "middle";
-    const bx = compact ? 16 : W - 300, by = H - rows.length * 18 - 20;
-    g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, bx - 8, by - 14, 128, rows.length * 18 + 10, 8); g.fill();
-    rows.forEach(([k, v], i) => { g.fillStyle = "#9fb3c8"; g.fillText(k, bx, by + i * 18); g.fillStyle = "#f4f7fb"; g.fillText(v, bx + 50, by + i * 18); });
+    const cols = narrow ? 4 : 1, colW = narrow ? (W - 16) / 4 : 128, keyW = narrow ? 32 : 50, lines = rows.length / cols;
+    const bx = compact ? 16 : W - 300, by = narrow ? base + 7 : H - lines * 18 - 20;
+    g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, bx - 8, by - 14, cols * colW, lines * 18 + 10, 8); g.fill();
+    rows.forEach(([k, v], i) => { const x = bx + (i % cols) * colW, y = by + Math.floor(i / cols) * 18; g.fillStyle = "#9fb3c8"; g.fillText(k, x, y); g.fillStyle = "#f4f7fb"; g.fillText(v, x + keyW, y); });
     // control position box
     if (!compact) this.controls(W - 150, H - 150, 120, s);
     // messages
