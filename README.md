@@ -515,3 +515,8 @@ tests/js/check_design.mjs Wingwright designs flown headless
 pyproject.toml         package metadata (pip install -e .) and pytest settings
 .github/workflows/ci.yml  runs pytest and the browser-model check on push and pull request
 ```
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). It does not cover the satellite imagery (Esri and partners) that the simulator loads and
+that appears in the preview picture. The terrain and runway data and three.js keep their own terms.
