@@ -17,6 +17,7 @@ export const NAVION = (() => {
     CLq: 3.8, Cmq: -9.96, CLde: 0.355, Cmde: -0.923,
     CYb: -0.564, Clb: -0.074, Cnb: 0.071, Clp: -0.410, Cnp: -0.0575, Clr: 0.107, Cnr: -0.125,
     Clda: -0.134, Cnda: -0.0035, CYdr: 0.157, Cldr: 0.107, Cndr: -0.072,
+    Cm0: 0, CYp: 0, CYr: 0,   // not in Nelson's table; used by Wingwright designs
   };
   a.m = a.W / G0;
   a.K = a.CDa / (2 * a.CL0 * a.CLa);
@@ -48,6 +49,18 @@ export const GEAR = {
 // Points that must never touch the ground (crash detection)
 export const AIRFRAME_POINTS = [[3.6, 0, 0.2], [-4.6, 0, -0.2], [0, -5.09, -0.25], [0, 5.09, -0.25], [-4.7, 0, -1.6]];
 export const LIMITS = { de: 25, da: 15, dr: 25 }; // deg, control-surface travel (assumption)
+
+// ---- The aircraft being flown: the Navion unless a Wingwright design is loaded (js/design.js).
+// A design brings its own derivatives, mass, thrust table, gear, control travel and a stall model.
+export let AC = NAVION;
+const NAVION_SETUP = { gear: GEAR.points.map(g => ({ ...g })), frame: AIRFRAME_POINTS.map(r => [...r]), limits: { ...LIMITS } };
+export function setAircraft(d) {
+  AC = d ? d.ac : NAVION;
+  const u = d || NAVION_SETUP;
+  GEAR.points.splice(0, GEAR.points.length, ...u.gear);
+  AIRFRAME_POINTS.splice(0, AIRFRAME_POINTS.length, ...u.frame);
+  Object.assign(LIMITS, u.limits);
+}
 
 // ---- ISA troposphere (U.S. Standard Atmosphere 1976), as sixdof/atmosphere.py
 export function isa(h) {
@@ -86,15 +99,38 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 
 // ---- engine: thrust from throttle, airspeed and density
 export function thrust(throttle, V, rho) {
+  if (AC.thrustTable) return throttle * tableThrust(AC.thrustTable, V, rho);
   const sigma = rho / 1.225;
   const lapse = Math.max(0, sigma - (1 - sigma) / 7.55);   // Gagg-Ferrar power lapse
   const P = throttle * ENGINE.P_shaft * lapse;
   return Math.min(throttle * ENGINE.T_static * sigma, ENGINE.eta_prop * P / Math.max(V, 1));
 }
 
+// Full-throttle thrust of a design, bilinear in airspeed and density (Wingwright's blade-element propeller).
+function tableThrust(t, V, rho) {
+  const at = (xs, x) => {                       // xs ascending; clamped
+    let i = 0; while (i < xs.length - 2 && x > xs[i + 1]) i++;
+    return [i, Math.min(1, Math.max(0, (x - xs[i]) / (xs[i + 1] - xs[i])))];
+  };
+  const [i, f] = at(t.rho, rho), [j, g] = at(t.V, V);
+  const row = k => t.T[k][j] * (1 - g) + t.T[k][j + 1] * g;
+  return row(i) * (1 - f) + row(i + 1) * f;
+}
+
+// Stall of a design (the Navion model is linear and has none). Below alphaStall nothing changes. Above it
+// the attached-flow lift stops growing and is blended over 8 deg into flat-plate lift and drag, and roll
+// damping fades. The stall ANGLE follows from Wingwright's trimmed CL,max; the post-stall shape is ASSUMED.
+const STALL_BLEND = 8 * Math.PI / 180, CL_PLATE = 1.1, CD_PLATE = 1.6;
+function stallBlend(ac, alpha) {
+  if (ac.alphaStall === undefined) return 0;
+  const over = alpha > 0 ? alpha - ac.alphaStall : -alpha + ac.alphaStallNeg;
+  const t = Math.min(1, Math.max(0, over / STALL_BLEND));
+  return t * t * (3 - 2 * t);
+}
+
 // ---- aerodynamics, as AircraftModel.aero. ctrl: {de, da, dr, thrust} (rad, N). wind: NED [m/s]
 export function aero(x, ctrl, adot, env) {
-  const ac = NAVION;
+  const ac = AC;
   let u = x[3], v = x[4], w = x[5];
   if (env && env.wind) {
     const wb = mulC(dcm(x), env.wind);
@@ -109,11 +145,17 @@ export function aero(x, ctrl, adot, env) {
   const beta = V > 1e-9 ? Math.asin(Math.max(-1, Math.min(1, v / V))) : 0;
   const ph = p * ac.b / (2 * Vr), qh = q * ac.c / (2 * Vr), rh = r * ac.b / (2 * Vr), adh = adot * ac.c / (2 * Vr);
   const { de, da, dr } = ctrl;
-  const CL = ac.CL0 + ac.CLa * alpha + ac.CLq * qh + ac.CLadot * adh + ac.CLde * de;
-  const CD = ac.CDp + ac.K * CL * CL;
-  const Cm = ac.Cma * alpha + ac.Cmq * qh + ac.Cmadot * adh + ac.Cmde * de;
-  const CY = ac.CYb * beta + ac.CYdr * dr;
-  const Cl = ac.Clb * beta + ac.Clp * ph + ac.Clr * rh + ac.Clda * da + ac.Cldr * dr;
+  const st = stallBlend(ac, alpha);
+  const al = ac.alphaStall === undefined ? alpha : Math.min(ac.alphaStall, Math.max(ac.alphaStallNeg, alpha));
+  let CL = ac.CL0 + ac.CLa * al + ac.CLq * qh + ac.CLadot * adh + ac.CLde * de;
+  let CD = ac.CDp + ac.K * CL * CL;
+  if (st > 0) {
+    CL = (1 - st) * CL + st * CL_PLATE * Math.sin(2 * alpha);
+    CD = (1 - st) * CD + st * (ac.CDp + CD_PLATE * Math.sin(alpha) ** 2);
+  }
+  const Cm = ac.Cm0 + ac.Cma * alpha + ac.Cmq * qh + ac.Cmadot * adh + ac.Cmde * de;
+  const CY = ac.CYb * beta + ac.CYp * ph + ac.CYr * rh + ac.CYdr * dr;
+  const Cl = ac.Clb * beta + ac.Clp * (1 - 0.8 * st) * ph + ac.Clr * rh + ac.Clda * da + ac.Cldr * dr;
   const Cn = ac.Cnb * beta + ac.Cnp * ph + ac.Cnr * rh + ac.Cnda * da + ac.Cndr * dr;
   const qS = qbar * ac.S;
   const L = qS * CL, D = qS * CD, Y = qS * CY;
@@ -172,7 +214,7 @@ export function gearForces(x, ctrl, env) {
 }
 
 function rigidBody(x, F, M) {
-  const ac = NAVION;
+  const ac = AC;
   const C = dcm(x);
   const g = [C[2] * G0, C[5] * G0, C[8] * G0];
   const vel = [x[3], x[4], x[5]], om = [x[6], x[7], x[8]];
@@ -215,7 +257,7 @@ export function derivative(x, ctrl, env) {
     const xd = rigidBody(x, F, a.M);
     const ud = owb ? xd[3] + owb[0] : xd[3], wd = owb ? xd[5] + owb[2] : xd[5];
     const nw = (u * wd - w * ud) / Math.max(u * u + w * w, 25);
-    const done = Math.abs(nw - adot) < 1e-12 || NAVION.CLadot === 0;
+    const done = Math.abs(nw - adot) < 1e-12 || AC.CLadot === 0;
     adot = nw;
     if (done) break;
   }
