@@ -7,10 +7,9 @@ stability axes.
 
 Data as printed (imperial) are converted to SI with exact conversion factors.
 
-Note on Cn_beta: the scanned table consulted shows "-0.071". A negative Cn_beta means
-static directional instability, which contradicts the Navion's flying qualities and the
-sign conventions of the same table (Cn_r < 0, Cy_beta < 0 for a stable aircraft). It is
-taken here as +0.071 (weathercock stable). This is flagged in the README.
+Note on Cn_beta: the textbook table prints "-0.071", a misprint of the sign. The source report
+(Teper, NASA CR-96008, 1969) gives Cn_beta = +0.0701 and N_beta = +4.495 1/s^2. It is taken here
+as +0.071 (weathercock stable). See the README.
 """
 from dataclasses import dataclass
 

@@ -87,10 +87,11 @@ Nelson's data come from Teper (STI TR 176-1, 1969) and Heffley & Jewell (NASA CR
 - **Derivatives:** all per rad, as tabulated. The code converts everything to SI with exact
   factors.
 
-**Data note (please check against your copy):** the scanned table I read prints Cn_beta as
-**-0.071**. A negative Cn_beta means static directional instability. That contradicts the
-Navion's flying qualities and the signs of the neighbouring entries, so the simulator uses
-**+0.071**. This is the only value changed from the printed table.
+**Sign of Cn_beta:** the textbook table prints **-0.071**, which would make the aircraft
+directionally unstable. That sign is a misprint. The report the data come from (Teper, NASA
+CR-96008, 1969, Navion section) gives Cn_beta = +0.0701 and N_beta = +4.495 1/s^2, and the two
+agree with each other. The simulator uses **+0.071**: the textbook's size (1.3% above the
+report's) with the report's sign. This is the only value changed from the printed table.
 
 **Reference speed:** at Nelson's M = 0.158 at sea level, W/(qS) = 0.404 rather than the
 tabulated 0.41 (1.4% apart). The simulator trims at V = 53.381 m/s, the speed where CL = 0.41

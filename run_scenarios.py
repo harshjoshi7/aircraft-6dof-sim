@@ -154,7 +154,6 @@ def main():
     for ax, (key, a, b_, la, lb) in zip(axs.flat, specs):
         d = next(s for s in out["scenarios"] if s["key"] == key)["data"]
         ax.plot(d["t"], d[a], color=C1, lw=1.6, label=la)
-        ax2 = ax.twinx() if False else None
         ax.plot(d["t"], d[b_], color=C2, lw=1.6, label=lb)
         ax.set_title(next(s["title"] for s in SCENARIOS if s["key"] == key), fontsize=9, color=INK, loc="left")
         ax.set_xlabel("Time [s]", color=INK)
