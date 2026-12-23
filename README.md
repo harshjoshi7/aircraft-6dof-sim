@@ -385,6 +385,28 @@ The model is still linear in the aerodynamic derivatives, so **it cannot stall**
 an amber speed bug where the angle of attack reaches 12 deg, and a warning above it, to mark
 where the linear model stops being credible.
 
+### Flying a Wingwright design
+
+[Wingwright](https://harshjoshi7.github.io/wingwright/) (my aircraft design app) has a *Fly this design* button that opens this simulator with the user's own aircraft. The aircraft is in the link (`#design=...`); `web/js/design.js` range-checks every number and refuses damaged or implausible links. Without a design the simulator is the Navion, unchanged.
+
+What a design brings: mass, inertias and all derivatives (Wingwright's textbook estimates), a drag polar, full-throttle thrust against speed and density from a blade-element propeller, wheel positions and dimensions for the 3D model. What is **assumed** here:
+
+- *Stall.* The wing stalls at the angle where trimmed lift reaches Wingwright's C_L,max. Beyond it, over 8°, lift and drag blend into flat-plate values (1.1 sin 2α, 1.6 sin² α) and roll damping falls to 20 %. The shape after the stall is not predicted by Wingwright; there is no spin model. The Navion keeps its linear model.
+- *Autopilot.* The Navion gains, scaled by control effectiveness and thrust-to-weight, plus an aileron-with-rudder crossfeed for wings-low crosswind landings (zero for the Navion).
+- *Gear and controls.* Navion struts scaled with weight; travel 28° elevator, 20° aileron, 16° rudder. No flaps and no ground effect.
+
+The panel shows a flight-test card: take-off roll, stall speed, best climb (from energy height over 10 s) and level top speed, predicted and flown. Both sides share the same aerodynamic data, so agreement means the design flies as calculated; it does not validate Wingwright's estimates against a real aircraft.
+
+`node tests/js/check_design.mjs` flies seven designs headless (Wingwright's four presets, a long-wing and a low-power C172S, and a small-tail tourer) through take-off, stall and recovery, climb, top speed, altitude and heading hold, and autoland in calm air and a 5 m/s crosswind:
+
+| Quantity | Flown against Wingwright, seven designs |
+|---|---|
+| 1 g stall speed | within 1 % |
+| Level top speed at 1,000 m | within 1 % |
+| Best climb | within 5 % |
+| Take-off roll, flaps up | within 12 % (depends on rotation technique) |
+| Autoland | sink rate below 150 ft/min; touchdown within 5 m of the centreline in the crosswind |
+
 ### Browser model vs Python model
 
 `node tests/js/check_model.mjs` writes [`results/js_port_check.md`](results/js_port_check.md).
@@ -489,6 +511,7 @@ web/js/hud.js          primary flight display overlay, FMA, flight director, tar
 web/js/controls.js     keyboard, mouse-yoke and gamepad input
 web/replay.html        replay viewer for the validated Python scenarios
 tests/js/check_model.mjs  browser model vs Python model
+tests/js/check_design.mjs Wingwright designs flown headless
 pyproject.toml         package metadata (pip install -e .) and pytest settings
 .github/workflows/ci.yml  runs pytest and the browser-model check on push and pull request
 ```

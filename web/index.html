@@ -45,6 +45,16 @@
   input[type=range] { accent-color: var(--accent); }
   .row { display: flex; gap: 6px; flex-wrap: wrap; }
   button.b { flex: 1; background: #1c2735; color: var(--ink); border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; cursor: pointer; font: inherit; }
+  a.b { flex: 1; background: #1c2735; color: var(--ink); border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; text-align: center; text-decoration: none; }
+  a.b:hover { background: #26344a; }
+  .design-only, body.design .navion-only { display: none; }
+  body.design .design-only { display: block; }
+  body.design span.design-only { display: inline; }
+  #testCard { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  #testCard th { color: var(--muted); font-weight: 500; font-size: 11px; }
+  #testCard th, #testCard td { text-align: right; padding: 3px 0 3px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  #testCard td:first-child { text-align: left; padding-left: 0; white-space: normal; }
+  #testCard small { color: var(--muted); }
   button.b:hover { background: #26344a; }
   button.b.on { border-color: var(--accent); color: var(--accent); }
   .note { color: var(--muted); font-size: 11.5px; margin-top: 6px; }
@@ -73,9 +83,17 @@
 <canvas id="hud"></canvas>
 <div id="panel">
   <header>
-    <h1>Navion 6-DOF flight simulator<small>Validated stability-derivative model, flown in real time</small></h1>
+    <h1><span id="acName">Navion 6-DOF flight simulator</span><small id="acSub">Validated stability-derivative model, flown in real time</small></h1>
     <button id="panelToggle" title="Collapse panel" aria-label="Collapse panel">≡</button>
   </header>
+  <div class="design-only">
+    <label>Flight tests</label>
+    <table id="testCard"><thead><tr><th></th><th>Wingwright</th><th>You</th></tr></thead><tbody id="cardRows"></tbody></table>
+    <div class="note">Roll: from rest to lift-off. Stall: close the throttle and raise the nose slowly. Climb and top speed: full throttle, wings level, held for 10 s. Use calm air (wind and turbulence at zero). Flaps up. Predictions are for this airport's elevation until you fly the test, then for the height you flew it at.</div>
+    <div class="note">Both columns use Wingwright's aerodynamic estimates, so a match means the design flies as calculated, not that a real one would.</div>
+    <div class="row" style="margin-top:8px"><a class="b" id="editLink" href="https://harshjoshi7.github.io/wingwright/">Edit in Wingwright</a><a class="b" href="./">Fly the Navion</a></div>
+  </div>
+  <div class="note navion-only">Fly your own aircraft: design it in <a href="https://harshjoshi7.github.io/wingwright/">Wingwright</a> and press Fly this design.</div>
   <label>Airport</label>
   <select id="airport" aria-label="Airport"></select>
   <div class="note" id="apnote"></div>
@@ -125,13 +143,13 @@
 <div id="attrib">Imagery © Esri, Maxar, Earthstar Geographics · Terrain: AWS Terrain Tiles (SRTM, GMTED, NED, ETOPO1 and others) · Runways: OurAirports (public domain)</div>
 <div id="help" role="dialog" aria-label="Controls">
   <div class="card">
-    <h2>Flying the Navion</h2>
+    <h2 id="helpTitle">Flying the Navion</h2>
     <table>
       <tr><td><kbd>S</kbd> / <kbd>↓</kbd> &nbsp; <kbd>W</kbd> / <kbd>↑</kbd></td><td>Pull back (nose up) / push (nose down)</td></tr>
       <tr><td><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd></td><td>Roll left / right (ailerons)</td></tr>
       <tr><td><kbd>Z</kbd></td><td>Autopilot on/off (holds attitude; select HDG, ALT, SPD or ILS APR in the panel). Moving the stick more than a third of its travel disconnects it</td></tr>
       <tr><td>FD · HDG · ALT · SPD</td><td>Flight director cues (magenta) · heading select · altitude hold · autothrottle; targets start at the current values and can be edited in the panel</td></tr>
-      <tr><td>ILS APR</td><td>Localiser and 3° glideslope to the selected runway at 70 kt, automatic flare below 40 ft, decrab, touchdown, rollout with centreline steering and braking</td></tr>
+      <tr><td>ILS APR</td><td>Localiser and 3° glideslope to the selected runway at <span class="navion-only">70 kt</span><span class="design-only">1.3 × stall speed</span>, automatic flare below 40 ft, decrab, touchdown, rollout with centreline steering and braking</td></tr>
       <tr><td><kbd>Q</kbd> <kbd>E</kbd></td><td>Rudder left / right (also nose-wheel steering on the ground)</td></tr>
       <tr><td><kbd>+</kbd> <kbd>−</kbd> or <kbd>PgUp</kbd> <kbd>PgDn</kbd></td><td>Throttle up / down</td></tr>
       <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Elevator trim nose up / nose down</td></tr>
@@ -142,7 +160,8 @@
       <tr><td><kbd>R</kbd> · <kbd>Y</kbd> · <kbd>P</kbd> · <kbd>V</kbd></td><td>Reset on runway · 3 nm final · pause · hide HUD</td></tr>
       <tr><td>Gamepad</td><td>Left stick: pitch/roll · right stick: rudder (x), throttle (y) · LT: brakes · A: camera</td></tr>
     </table>
-    <p class="note">Take-off: full throttle, keep straight with rudder, rotate gently at about 55 kt. The amber speed bug marks where the angle of attack reaches 12°, the upper limit of the linear aerodynamic model (it has no stall). Landing: about 70 kt on final, PAPI two white / two red, flare and close the throttle. Touchdowns are graded by sink rate.</p>
+    <p class="note design-only">Take-off: full throttle, keep straight with rudder, pull back at the speed shown when you reset. The amber speed bug marks your design's stall speed; past it the wing stalls: push the nose down and add power. Final approach: about 1.3 × stall speed, PAPI two white / two red, flare and close the throttle. There are no flaps, so landings are faster and longer than Wingwright's full-flap figures.</p>
+    <p class="note navion-only">Take-off: full throttle, keep straight with rudder, rotate gently at about 55 kt. The amber speed bug marks where the angle of attack reaches 12°, the upper limit of the linear aerodynamic model (it has no stall). Landing: about 70 kt on final, PAPI two white / two red, flare and close the throttle. Touchdowns are graded by sink rate.</p>
     <p class="note">Click anywhere to close.</p>
   </div>
 </div>

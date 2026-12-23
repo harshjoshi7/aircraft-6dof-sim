@@ -24,3 +24,5 @@ jobs:
         run: python -m pytest -q
       - name: Browser flight model vs Python
         run: node tests/js/check_model.mjs
+      - name: Wingwright designs flown headless
+        run: node tests/js/check_design.mjs

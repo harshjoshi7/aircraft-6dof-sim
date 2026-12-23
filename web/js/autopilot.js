@@ -13,6 +13,7 @@ const MAIN_GEAR = [[-0.35, -1.3, 1.15], [-0.35, 1.3, 1.15]];   // body-axis main
 export const GAINS = {
   K_r: 0.35, tau_wo: 2.0,                    // yaw damper
   K_phi: 0.5, K_p: 0.05,                     // roll attitude
+  K_ari: 0,                                  // aileron per rudder in the decrab (designs only, see scaledGains)
   K_th: 2.0, K_ith: 0.6, K_q: 0.6,           // pitch attitude
   K_psi: 1.5,                                // heading select
   K_h: 0.15, VS_MAX: 3.0, K_v: 0.02, K_iv: 0.01,   // altitude / vertical speed
@@ -23,6 +24,25 @@ export const GAINS = {
   H_RETARD: 2.0, H_FLARE: 12.0, V_TD: 0.4, H_DECRAB: 9.0, K_dc: 8.0, K_dcr: 3.0, PHI_FLARE: 6 * D2R,
   K_rc: 0.05, K_rpsi: 2.0, BRAKE: 0.35,      // rollout
 };
+
+// Gains for another aircraft: each surface gain is scaled by the ratio of the Navion's control
+// effectiveness to the design's, so a given error commands the same angular acceleration
+// (rolling: the same steady roll rate); throttle by thrust-to-weight.
+export function scaledGains(ref, ac) {
+  const pitch = a => a.S * a.c * Math.abs(a.Cmde) / a.Iy, yaw = a => a.S * a.b * Math.abs(a.Cndr) / a.Iz;
+  const roll = a => Math.abs(a.Clda / a.Clp) / a.b;
+  const kp = pitch(ref) / pitch(ac), kr = roll(ref) / roll(ac), ky = yaw(ref) / yaw(ac);
+  const kt = (ref.Tref / ref.m) / (ac.Tref / ac.m);
+  const g = { ...GAINS };
+  for (const n of ["K_th", "K_ith", "K_q"]) g[n] *= kp;
+  for (const n of ["K_phi", "K_p"]) g[n] *= kr;
+  for (const n of ["K_r", "K_dc", "K_dcr"]) g[n] *= ky;
+  for (const n of ["K_V", "K_iV"]) g[n] *= kt;
+  // Aileron that balances the roll of a steady sideslip held with rudder (beta = -Cndr dr / Cnb). The
+  // Navion needs almost none, because its Cldr cancels its Clb; most designs do need it to decrab wings-low.
+  g.K_ari = Math.max(-2, Math.min(2, (ac.Clb * ac.Cndr / Math.max(ac.Cnb, 0.02) - ac.Cldr) / ac.Clda));
+  return g;
+}
 
 export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 export const wrap = a => a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI));
@@ -48,7 +68,7 @@ function dcm(x) {
 
 // Sensor set used by the autopilot. wind: NED air velocity or null; ground: terrain height [m]
 // under the aircraft or null (unknown, then hw is NaN and the flare cannot start).
-export function measure(x, wind = null, ground = null) {
+export function measure(x, wind = null, ground = null, mainGear = MAIN_GEAR) {
   const C = dcm(x);
   const u = x[3], v = x[4], w = x[5];
   const vN = C[0] * u + C[3] * v + C[6] * w;
@@ -64,7 +84,7 @@ export function measure(x, wind = null, ground = null) {
   let hw = NaN;
   if (ground !== null && ground !== undefined && Number.isFinite(ground)) {
     hw = Infinity;
-    for (const r of MAIN_GEAR) {               // lower main wheel, height above the ground
+    for (const r of mainGear) {               // lower main wheel, height above the ground
       const dD = C[2] * r[0] + C[5] * r[1] + C[8] * r[2];
       hw = Math.min(hw, -(x[2] + dD) - ground);
     }
@@ -74,8 +94,8 @@ export function measure(x, wind = null, ground = null) {
 }
 
 export class Autopilot {
-  constructor(gains = GAINS) {
-    this.k = { ...gains };
+  constructor(gains = GAINS, lim = { de: LIM_DE, da: LIM_DA, dr: LIM_DR }) {
+    this.k = { ...gains }; this.lim = lim;            // lim: control travel [rad]
     this.on = false;
     this.lat = "ROL";          // ROL, HDG, LOC, ROLLOUT
     this.vert = "PIT";         // PIT, ALT, GS, FLARE, ROLLOUT
@@ -140,7 +160,7 @@ export class Autopilot {
 
   // ---------------------------------------------------------------- control laws
   update(m, dt, wow = false) {
-    const k = this.k, out = this.out;
+    const k = this.k, out = this.out, { de: LIM_DE, da: LIM_DA, dr: LIM_DR } = this.lim;
     // ---- approach geometry: cross-track c (right +), along-track s, glideslope height
     let c = 0, s = 0;
     if (this.rwy) {
@@ -181,7 +201,7 @@ export class Autopilot {
     phi_cmd = this.phi_cmd + clamp(phi_cmd - this.phi_cmd, -PHI_RATE * dt, PHI_RATE * dt);
     this.phi_cmd = phi_cmd;                      // flight-director bank cue
     // ---- roll attitude (PD)
-    const da = clamp(-k.K_phi * (phi_cmd - m.phi) + k.K_p * m.p, -LIM_DA, LIM_DA);
+    let da = clamp(-k.K_phi * (phi_cmd - m.phi) + k.K_p * m.p, -LIM_DA, LIM_DA);
     // ---- yaw: washout yaw damper, decrab in the flare, centreline steering on the ground
     const r_wo = m.r - this.xwo;
     this.xwo += (m.r - this.xwo) / k.tau_wo * dt;
@@ -190,6 +210,7 @@ export class Autopilot {
       const b = clamp((k.H_DECRAB - m.hw) / (k.H_DECRAB - 2.0), 0.0, 1.0);
       const dr_al = k.K_dc * wrap(m.psi - this.rwy.course) + k.K_dcr * m.r;
       dr = (1 - b) * dr + b * dr_al;
+      if (k.K_ari) da = clamp(da + k.K_ari * clamp(dr, -LIM_DR, LIM_DR), -LIM_DA, LIM_DA);
     } else if (this.lat === "ROLLOUT") {
       dr = k.K_rc * c + k.K_rpsi * wrap(m.psi - this.rwy.course);
     }
