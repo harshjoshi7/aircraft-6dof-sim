@@ -569,7 +569,7 @@ function frame(now) {
   planePos(plane.position); planeQuat(plane.quaternion);
   animateNavion(plane, c, input.throttle, S.paused || S.crashed ? 0 : dtReal, S.contacts, S.gearUp);
   plane.userData.parts.disc.material.opacity *= S.cam === "cockpit" ? 0.15 : 1;
-  plane.userData.parts.canopy.visible = S.cam !== "cockpit";
+  plane.userData.parts.canopy.visible = plane.userData.parts.dash.visible = S.cam !== "cockpit";
   const sh = Math.max(0, -S.x[2] - gh);
   shadow.position.set(S.x[1], gh - curvatureDrop(S.x[0], S.x[1]) + 0.12, -S.x[0]);
   shadow.scale.set(AC.b / 2.04, 3.4, 1); shadow.rotation.z = -psi + Math.PI / 2;
