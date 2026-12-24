@@ -10,11 +10,11 @@ independent textbook linear model.
 - **Fly it:** a browser simulator (Three.js) with streamed satellite imagery and elevation,
   real runway layouts from OurAirports, a physically based sky with a real sun position, cumulus
   clouds, wind and turbulence, runway lights and working PAPI. Keyboard, mouse-yoke or gamepad;
-  chase, cockpit, tower and orbit cameras; a primary-flight-display overlay; graded touchdowns;
+  cockpit, chase, tower and orbit cameras; a painted instrument panel with six round dials; graded touchdowns;
   and a CSV flight recorder.
 - **Let it fly itself:** a classical flight control system (yaw damper, attitude hold, HDG,
-  ALT, autothrottle, flight director) and a crosswind ILS autoland: press `Y` for a 3 nm final,
-  click **ILS APR**, and it flies the approach, flare, decrab, touchdown and rollout hands-off.
+  ALT, autothrottle, flight director) and a crosswind ILS autoland: press **3 mile final**,
+  then **Fly the ILS**, and it flies the approach, flare, decrab, touchdown and rollout hands-off.
 - **Analyse it (Python):** trim, numerical linearisation, modal analysis and scripted
   manoeuvres, with a [replay page](web/replay.html) for the validated time histories.
 - **Stress it:** Dryden turbulence, MIL-standard wind shear and 1-cosine gusts (validated
@@ -267,10 +267,10 @@ there).
 Removing an 8 deg crab in the last seconds needs a brisk yaw; blending the decrab in from 9 m with yaw-rate damping keeps
 the peak body rates near 5 deg/s (7.8 deg/s with an earlier 6 m blend).
 
-**Using it in the simulator.** The panel's Autopilot section has `AP` (also key `Z`), `FD`
-(magenta flight-director bars), `HDG`, `ALT`, `SPD` and `ILS APR`. Targets start at the current
-heading, altitude and speed and can be typed in. `ILS APR` engages the AP and flies a synthetic
-ILS to the selected runway end. The HUD shows a flight-mode annunciator (throttle | lateral |
+**Using it in the simulator.** The board has **Autopilot** (also key `Z`) and **Fly the ILS**. The settings
+add the flight director (magenta bars on the horizon), heading, altitude and speed. Targets start at the current
+heading, altitude and speed and can be typed in. **Fly the ILS** engages the autopilot and flies a synthetic
+ILS to the selected runway end. A line above the board shows the flight modes (throttle | lateral |
 vertical, for example `SPD 70KT | LOC | G/S`, then `IDLE | LOC | FLARE` and
 `IDLE | ROLLOUT | ROLLOUT`) and magenta bugs for the selected speed, altitude and heading.
 Moving the stick past 0.35 of its travel disconnects the AP (amber `AP DISENGAGED`; the FD
@@ -289,7 +289,7 @@ in `web/js/aplogic.js` and is tested by `tests/js/check_aplogic.mjs`.
 
 When all three wheels are down and the air comes from behind for 2 s, the simulator shows "Tailwind: outside the flight model". Autoland then stays in ROLLOUT and reports no stop. Head- and crosswind landings are not affected. Use headwind or crosswind runways for autoland; the 3 nm final starts with the wind you set.
 
-**Parking brake.** When autoland stops the aircraft it sets the parking brake (HUD: `BRK PARK`) and hands over. While it is set, each main wheel is held to the point where it stopped by the tyre's horizontal stiffness (100 kN/m per wheel, assumed) up to the full braking friction; beyond that it slides. This is static friction, which the smoothed rolling friction lacks. It holds the aircraft in 10 and 20 kt tailwinds and at full throttle. At 30 kt the non-physical reversed-flow push of the linear model exceeds full braking, so the aircraft still slides; that case is outside the flight model. Advancing the throttle releases the brake.
+**Parking brake.** When autoland stops the aircraft it sets the parking brake (the brake window reads `parked`) and hands over. While it is set, each main wheel is held to the point where it stopped by the tyre's horizontal stiffness (100 kN/m per wheel, assumed) up to the full braking friction; beyond that it slides. This is static friction, which the smoothed rolling friction lacks. It holds the aircraft in 10 and 20 kt tailwinds and at full throttle. At 30 kt the non-physical reversed-flow push of the linear model exceeds full braking, so the aircraft still slides; that case is outside the flight model. Advancing the throttle releases the brake.
 
 Turbulence uses a random seed. Add `?seed=N` to the page address (for example `index.html?seed=1`) for a repeatable sequence; it is the same turbulence as the Python model with that seed.
 
@@ -381,8 +381,8 @@ against Navion data.
 | Crash and touchdown logic | Checked at every 1/240 s physics step, so independent of the display refresh rate. Crash if airframe points touch the ground or sink rate exceeds 3.6 m/s (about 700 ft/min) at gear contact. Touchdowns are graded by the peak sink rate of the wheel(s) that touched first, over the first 0.25 s of contact, and by position relative to the aiming point | |
 | Integration | Classical RK4 at a fixed 1/240 s step, in real time | |
 
-The model is still linear in the aerodynamic derivatives, so **it cannot stall**. The HUD shows
-an amber speed bug where the angle of attack reaches 12 deg, and a warning above it, to mark
+The model is still linear in the aerodynamic derivatives, so **it cannot stall**. The airspeed dial shows
+an amber mark where the angle of attack reaches 12 deg, and a warning above it, to mark
 where the linear model stops being credible.
 
 ### Flying a Wingwright design
@@ -395,7 +395,7 @@ What a design brings: mass, inertias and all derivatives (Wingwright's textbook 
 - *Autopilot.* The Navion gains, scaled by control effectiveness and thrust-to-weight, plus an aileron-with-rudder crossfeed for wings-low crosswind landings (zero for the Navion).
 - *Gear and controls.* Navion struts scaled with weight; travel 28° elevator, 20° aileron, 16° rudder. No flaps and no ground effect.
 
-The panel shows a flight-test card: take-off roll, stall speed, best climb (from energy height over 10 s) and level top speed, predicted and flown. Both sides share the same aerodynamic data, so agreement means the design flies as calculated; it does not validate Wingwright's estimates against a real aircraft.
+The settings show a flight-test card: take-off roll, stall speed, best climb (from energy height over 10 s) and level top speed, predicted and flown. Both sides share the same aerodynamic data, so agreement means the design flies as calculated; it does not validate Wingwright's estimates against a real aircraft.
 
 `node tests/js/check_design.mjs` flies seven designs headless (Wingwright's four presets, a long-wing and a low-power C172S, and a small-tail tourer) through take-off, stall and recovery, climb, top speed, altitude and heading hold, and autoland in calm air and a 5 m/s crosswind:
 
@@ -479,7 +479,7 @@ same vertex grids that are drawn, so the wheels touch what you see.
   in most places). Away from the runway, ground contact uses the drawn mesh, which is coarser
   far from the camera.
 - The simulator needs an internet connection for map tiles and Three.js. Where terrain below
-  the aircraft has not loaded yet (or the elevation service is down), the HUD shows AGL as
+  the aircraft has not loaded yet (or the elevation service is down), the height-above-ground window shows
   "--" and the flight model has no ground to touch away from the runway; it never invents a
   flat surface. The camera and shadow fall back to the runway elevation.
 - Single aircraft and flight condition. Adding another aircraft means adding one data block in
@@ -507,7 +507,7 @@ web/js/terrain.js      streamed elevation + imagery quadtree
 web/js/runway.js       runway geometry, markings, lights, PAPI, terrain flattening
 web/js/sky.js          sky, sun, clouds
 web/js/aircraft3d.js   Navion 3D model with moving control surfaces
-web/js/hud.js          primary flight display overlay, FMA, flight director, target bugs
+web/js/hud.js          instrument panel (six dials), messages, autopilot lights, flight director
 web/js/controls.js     keyboard, mouse-yoke, gamepad and touch input
 web/replay.html        replay viewer for the validated Python scenarios
 tests/js/check_model.mjs  browser model vs Python model
@@ -519,4 +519,4 @@ pyproject.toml         package metadata (pip install -e .) and pytest settings
 ## Licence
 
 MIT, see [LICENSE](LICENSE). It does not cover the satellite imagery (Esri and partners) that the simulator loads and
-that appears in the preview picture. The terrain and runway data and three.js keep their own terms.
+that appears in the preview picture. The terrain and runway data and three.js keep their own terms, and the typeface B612 is under the SIL Open Font License (`web/fonts/`).

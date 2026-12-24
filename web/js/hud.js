@@ -1,208 +1,147 @@
-// Primary-flight-display style overlay drawn on a 2D canvas: attitude indicator, speed and
-// altitude tapes, heading tape, vertical speed, engine/controls state and messages; with the
-// autopilot or flight director on: flight-mode annunciator (FMA), magenta flight-director bars
-// and target bugs on the speed, altitude and heading tapes.
-const KT = 1 / 0.514444, FTm = 1 / 0.3048, D = Math.PI / 180;
+// The instrument panel (six round dials on a painted board) and the messages over the windscreen.
+// Dials: airspeed, artificial horizon, altimeter, turn and slip, heading, climb. Amber marks belong to
+// the aircraft (speed limit), magenta marks to the autopilot and flight director (selected values, cues).
+const KT = 1 / 0.514444, FTm = 1 / 0.3048, D = Math.PI / 180, TAU = 2 * Math.PI;
+const FACE = "#101211", INK = "#f5f4ec", AMBER = "#ffb000", MAG = "#ff7af5", GREEN = "#7dff9b", PAINT = "#1a211c";
+const font = (px, bold) => `${bold ? 700 : 400} ${px}px B612, "Segoe UI", sans-serif`;
 
 export class Hud {
-  constructor(canvas) { this.c = canvas; this.g = canvas.getContext("2d"); }
+  constructor(over, dials) { this.over = over; this.dials = dials; this.vMax = 220; this.vsMax = 2000; }
+  // size the two canvases to the boxes the page layout gives them
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.c.width = innerWidth * dpr; this.c.height = innerHeight * dpr; this.dpr = dpr;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.touch = document.body.classList.contains("touch");
-    // upright phones: the map credits sit at the bottom edge (index.html, same media query) with the
-    // touch controls above them; keep the instruments above both
-    this.narrow = matchMedia("(max-width: 700px) and (min-height: 501px)").matches;
-    const credits = this.narrow ? document.getElementById("attrib").offsetHeight + 8 : 0;
-    document.body.style.setProperty("--credits", credits + "px");
-    this.foot = this.narrow && this.touch ? credits + document.getElementById("touch").offsetHeight + 18 : credits;
-    const { size, base } = this.layout(innerWidth, innerHeight); this.top = base - size - 52;   // upper edge of the instruments
-  }
-  layout(W, H) {
-    const small = W < 900 || (this.touch && !this.narrow && H < 600);
-    return { size: small ? Math.min(150, W - 240) : 200, base: H - (this.narrow ? this.foot + 46 : 0) };   // narrow: room for the credits and a two-row readout strip
+    const box = this.dials.parentElement.clientWidth, H = innerHeight;
+    this.cols = box >= 640 ? 6 : 3;
+    const lab = this.lab = innerHeight < 500 ? 0 : 24, share = this.cols === 6 ? 0.235 : H < 500 ? 0.235 : 0.135;
+    this.size = Math.floor(Math.max(74, Math.min(188, box / this.cols - 12, H * share)));
+    const h = (6 / this.cols) * (this.size + lab + 6), fit = (c, w, hh) => {
+      c.style.height = hh + "px"; const W = Math.round(w * this.dpr), Hh = Math.round(hh * this.dpr); if (c.width !== W || c.height !== Hh) { c.width = W; c.height = Hh; } };
+    this.w = box; this.h = h; fit(this.dials, box, h);
+    const o = this.over.parentElement; this.ow = o.clientWidth; this.oh = o.clientHeight; fit(this.over, this.ow, this.oh);
   }
   draw(s) {
-    const g = this.g, dpr = this.dpr, W = this.c.width / dpr, H = this.c.height / dpr;
-    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    const o = this.over.getContext("2d"); o.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); o.clearRect(0, 0, this.ow, this.oh);
+    this.messages(o, s);
     if (!s.show) return;
-    const compact = W < 900, narrow = this.narrow, sides = this.touch && !narrow;   // sides: touch controls left and right
-    const { size, base } = this.layout(W, H);
-    const cx = W / 2, cy = base - size / 2 - 52;
-    this.attitude(cx, cy, size, s.phi, s.theta, s.fpa, s.fd);
-    this.tape(cx - size / 2 - 52, cy, size, s.V * KT, 10, "KT", s.Vtrend * KT, true, s.speedBugs);
-    this.tape(cx + size / 2 + 52, cy, size, s.hMSL * FTm, 100, "FT", 0, false, s.altBugs);
-    this.heading(cx, cy + size / 2 + 22, size + 120, s.psi, s.hdgBug);
-    const fmaY = cy - size / 2 - 34;
-    if (s.fma) this.fma(cx, fmaY, size + 120, s.fma);
-    if (s.apDisc) {
-      g.font = "800 14px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-      const y = s.fma ? fmaY - 30 : fmaY;
-      g.fillStyle = "rgba(255,170,0,0.95)"; roundRect(g, cx - 95, y - 12, 190, 24, 5); g.fill();
-      g.fillStyle = "#111"; g.fillText("AP DISENGAGED", cx, y + 1); g.textAlign = "left";
-    }
-    this.vsi(cx + size / 2 + 102, cy, size, s.vs * FTm * 60);
-    // readouts (left block)
-    const rows = [
-      ["THR", `${Math.round(s.throttle * 100)} %`], ["AGL", Number.isFinite(s.agl) ? `${Math.round(s.agl * FTm)} ft` : "--"],
-      ["α", Number.isFinite(s.alpha) ? `${(s.alpha / D).toFixed(1)}°` : "--"], ["β", Number.isFinite(s.beta) ? `${(s.beta / D).toFixed(1)}°` : "--"], ["n", `${s.nz.toFixed(2)} g`],
-      ["TRIM", `${(s.trim / D).toFixed(1)}°`], ["BRK", s.park ? "PARK" : s.brake > 0 ? "ON" : "off"], ["GEAR", s.gearUp ? "UP" : "DOWN"],
-    ];
-    g.font = "600 12px ui-monospace, Consolas, monospace"; g.textBaseline = "middle";
-    const cols = narrow ? 4 : 1, colW = narrow ? (W - 16) / 4 : 128, keyW = narrow ? 32 : 50, lines = rows.length / cols;
-    const bx = sides ? 96 : compact ? 16 : W - 300, by = narrow ? base + 7 : H - lines * 18 - 20;
-    if (!sides || W > 800) {                               // no room beside the touch controls on a small phone held sideways
-      g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, bx - 8, by - 14, cols * colW, lines * 18 + 10, 8); g.fill();
-      rows.forEach(([k, v], i) => { const x = bx + (i % cols) * colW, y = by + Math.floor(i / cols) * 18; g.fillStyle = "#9fb3c8"; g.fillText(k, x, y); g.fillStyle = "#f4f7fb"; g.fillText(v, x + keyW, y); });
-    }
-    // control position box
-    if (!compact && !sides) this.controls(W - 150, H - 150, 120, s);
-    // messages
-    if (s.message) {
-      const small = W <= 700 || (sides && H < 600), top = small ? 98 : 70, lh = small ? 23 : 28;   // small: below the folded panel
-      const room = sides ? W - 320 : W - 32;                                 // text wraps inside this width
-      g.font = `700 ${small ? 17 : 22}px system-ui, sans-serif`; g.textAlign = "center";
-      const lines = wrapText(g, s.message, room - 32), w = Math.max(...lines.map(l => g.measureText(l).width)) + 40, h = lines.length * lh + 14;
-      g.fillStyle = s.messageColor || "rgba(180,30,30,0.85)"; roundRect(g, W / 2 - w / 2, top, w, h, 10); g.fill();
-      g.fillStyle = "#fff"; lines.forEach((l, i) => g.fillText(l, W / 2, top + 7 + lh * (i + 0.5)));
-      if (s.submessage) {
-        g.font = "500 14px system-ui, sans-serif"; g.fillStyle = "rgba(255,255,255,0.92)";
-        wrapText(g, s.submessage, room).forEach((l, i) => g.fillText(l, W / 2, top + h + 16 + 19 * i));
-      }
-      g.textAlign = "left";
-    }
-    if (s.warning) {
-      g.font = "700 14px system-ui, sans-serif"; g.textAlign = "center";
-      const lines = wrapText(g, s.warning, W - 44), h = lines.length * 18 + 8, wy = cy - size / 2 - (s.fma ? 78 : 14) - h;
-      const ww = Math.max(...lines.map(l => g.measureText(l).width)) + 28;
-      g.fillStyle = "rgba(230,140,0,0.9)"; roundRect(g, cx - ww / 2, wy, ww, h, 6); g.fill();
-      g.fillStyle = "#111"; lines.forEach((l, i) => g.fillText(l, cx, wy + 4 + 18 * (i + 0.5))); g.textAlign = "left";
-    }
-  }
-  // Flight-mode annunciator: throttle | lateral | vertical modes (green), AP / FD status.
-  fma(cx, y, w, f) {
-    const g = this.g, cells = [...f.modes, [f.ap ? "AP" : "", f.fd ? "FD" : ""].filter(Boolean).join(" ")];
-    const ws = [0.3, 0.27, 0.27, 0.16].map(k => k * w);
-    g.save(); g.fillStyle = "rgba(6,9,14,0.78)"; roundRect(g, cx - w / 2, y - 12, w, 24, 5); g.fill();
-    g.font = "700 12px ui-monospace, Consolas, monospace"; g.textAlign = "center"; g.textBaseline = "middle";
-    let x = cx - w / 2;
-    cells.forEach((t, i) => {
-      if (i) { g.strokeStyle = "rgba(255,255,255,0.25)"; g.lineWidth = 1; g.beginPath(); g.moveTo(x, y - 8); g.lineTo(x, y + 8); g.stroke(); }
-      g.fillStyle = i === 3 ? "#f4f7fb" : "#7CFF9A";
-      g.fillText(t, x + ws[i] / 2, y + 1); x += ws[i];
+    const g = this.dials.getContext("2d"); g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); g.clearRect(0, 0, this.w, this.h);
+    const draw = [["AIRSPEED", r => this.speed(g, r, s)], ["HORIZON", r => this.horizon(g, r, s)], ["ALTITUDE", r => this.altitude(g, r, s)],
+      ["TURN AND SLIP", r => this.turn(g, r, s)], ["HEADING", r => this.heading(g, r, s)], ["CLIMB", r => this.climb(g, r, s)]];
+    const cw = this.w / this.cols, r = this.size / 2;
+    draw.forEach(([name, f], i) => {
+      g.save(); g.translate(cw * (i % this.cols + 0.5), Math.floor(i / this.cols) * (this.size + this.lab + 6) + r + 1);
+      g.fillStyle = PAINT; g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill();                       // bezel
+      g.strokeStyle = "rgba(255,255,255,0.28)"; g.lineWidth = 1.5; g.beginPath(); g.arc(0, 0, r - 1, 0.75 * Math.PI, 1.75 * Math.PI); g.stroke();
+      const f0 = r * 0.92; g.fillStyle = FACE; g.beginPath(); g.arc(0, 0, f0, 0, TAU); g.fill();
+      g.textAlign = "center"; g.textBaseline = "middle"; g.lineCap = "butt"; f(f0); g.restore();
+      if (this.lab) { g.fillStyle = PAINT; g.font = font(Math.min(13, this.size * 0.115), true); g.textAlign = "center"; g.textBaseline = "alphabetic"; g.fillText(name, cw * (i % this.cols + 0.5), Math.floor(i / this.cols) * (this.size + this.lab + 6) + this.size + 17); }
     });
-    g.restore();
   }
-  attitude(cx, cy, size, phi, theta, fpa, fd) {
-    const g = this.g, r = size / 2, ppd = size / 50;     // pixels per degree of pitch
-    g.save(); g.beginPath(); g.arc(cx, cy, r, 0, 2 * Math.PI); g.clip();
-    g.translate(cx, cy); g.rotate(-phi);
-    const off = theta / D * ppd;
-    g.fillStyle = "#3d7fc4"; g.fillRect(-2 * r, -3 * r + off, 4 * r, 3 * r);
-    g.fillStyle = "#7a5530"; g.fillRect(-2 * r, off, 4 * r, 3 * r);
+  // ------------------------------------------------------------- dial parts; angles in degrees clockwise from the top
+  tick(g, r, deg, len, w = 1.5, color = INK) {
+    const a = (deg - 90) * D, c = Math.cos(a), s = Math.sin(a);
+    g.strokeStyle = color; g.lineWidth = w; g.beginPath(); g.moveTo(c * r * 0.97, s * r * 0.97); g.lineTo(c * r * (0.97 - len), s * r * (0.97 - len)); g.stroke();
+  }
+  text(g, r, deg, at, str, px, color = INK, bold = false) { const a = (deg - 90) * D; g.fillStyle = color; g.font = font(px, bold); g.fillText(str, Math.cos(a) * r * at, Math.sin(a) * r * at + 1); }
+  needle(g, r, deg, len, w, color = INK) {
+    g.save(); g.rotate(deg * D); g.fillStyle = color; g.beginPath(); g.moveTo(-w / 2, r * 0.16); g.lineTo(-w / 2, -r * (len - 0.08)); g.lineTo(0, -r * len); g.lineTo(w / 2, -r * (len - 0.08)); g.lineTo(w / 2, r * 0.16); g.closePath(); g.fill(); g.restore();
+  }
+  hub(g, r) { g.fillStyle = "#3a403c"; g.beginPath(); g.arc(0, 0, r * 0.085, 0, TAU); g.fill(); }
+  bug(g, r, deg, color) { g.save(); g.rotate(deg * D); g.fillStyle = color; g.beginPath(); g.moveTo(0, -r * 0.8); g.lineTo(-r * 0.09, -r); g.lineTo(r * 0.09, -r); g.closePath(); g.fill(); g.restore(); }
+  window(g, r, y, str) {                                          // a drum counter behind a cut-out
+    const w = r * 0.68, h = r * 0.23; g.fillStyle = "#000"; g.strokeStyle = "#59615b"; g.lineWidth = 1; g.beginPath(); g.rect(-w / 2, y - h / 2, w, h); g.fill(); g.stroke();
+    g.fillStyle = INK; g.font = font(r * 0.17, true); g.fillText(str, 0, y + 1);
+  }
+  speed(g, r, s) {
+    const max = this.vMax, at = v => 20 + 320 * Math.max(0, Math.min(max * 1.02, v)) / max, big = max > 260 ? 50 : 40, small = max > 260 ? 10 : 10;
+    for (let v = 0; v <= max; v += small) this.tick(g, r, at(v), v % big === 0 ? 0.14 : v % (big / 2) === 0 ? 0.1 : 0.06, v % big === 0 ? 2.5 : 1.3);
+    for (let v = 0; v <= max; v += big) this.text(g, r, at(v), 0.67, String(v), r * 0.2);
+    for (const [v, c] of s.speedBugs || []) this.bug(g, r, at(v), c);
+    this.window(g, r, r * 0.28, `${Math.round(s.V * KT)} kt`);
+    this.needle(g, r, at(s.V * KT), 0.86, r * 0.055); this.hub(g, r);
+  }
+  altitude(g, r, s) {
+    const h = s.hMSL * FTm;
+    for (let i = 0; i < 50; i++) this.tick(g, r, i * 7.2, i % 5 ? 0.05 : 0.12, i % 5 ? 1.2 : 2.5);
+    for (let i = 0; i < 10; i++) this.text(g, r, i * 36, 0.71, String(i), r * 0.21);
+    for (const [v] of s.altBugs || []) this.bug(g, r, (v % 1000) * 0.36, MAG);
+    this.window(g, r, r * 0.3, `${Math.round(h / 10) * 10} ft`);
+    this.needle(g, r, (h % 10000) * 0.036, 0.52, r * 0.1); this.needle(g, r, (h % 1000) * 0.36, 0.86, r * 0.05); this.hub(g, r);
+  }
+  climb(g, r, s) {
+    const max = this.vsMax, at = v => 270 + 150 * Math.max(-1.03, Math.min(1.03, v / max)), v = s.vs * FTm * 60;
+    for (let i = -20; i <= 20; i++) this.tick(g, r, at(i * max / 20), i % 10 === 0 ? 0.14 : i % 5 === 0 ? 0.1 : 0.05, i % 10 === 0 ? 2.5 : 1.2);
+    for (const i of [-2, -1, 0, 1, 2]) this.text(g, r, at(i * max / 2), 0.68, String(Math.abs(i * max / 2000)), r * 0.21);
+    this.text(g, r, 90, 0.36, "1000", r * 0.13); g.fillText("ft/min", r * 0.36, r * 0.17);
+    this.needle(g, r, at(v), 0.86, r * 0.055); this.hub(g, r);
+  }
+  turn(g, r, s) {
+    for (const t of [-20, 0, 20]) this.tick(g, r, t, 0.13, t ? 2.5 : 3);                            // outer marks: standard rate, 3 deg/s
+    this.text(g, r, -34, 0.72, "L", r * 0.2); this.text(g, r, 34, 0.72, "R", r * 0.2);
+    const y = r * 0.12, R = r * 1.1, sw = 0.42;                                                       // slip ball in its curved tube
+    g.strokeStyle = "#dcdccb"; g.lineWidth = r * 0.2; g.lineCap = "round"; g.beginPath(); g.arc(0, y - R * 0.5, R, Math.PI / 2 - sw, Math.PI / 2 + sw); g.stroke(); g.lineCap = "butt";
+    g.strokeStyle = FACE; g.lineWidth = 1.5; for (const q of [-0.1, 0.1]) { const a = Math.PI / 2 + q; g.beginPath(); g.moveTo(Math.cos(a) * R * 0.91, y - R * 0.5 + Math.sin(a) * R * 0.91); g.lineTo(Math.cos(a) * R * 1.09, y - R * 0.5 + Math.sin(a) * R * 1.09); g.stroke(); }
+    const b = Math.PI / 2 - Math.max(-sw, Math.min(sw, (s.slip || 0) * 2.2)); g.fillStyle = FACE; g.beginPath(); g.arc(Math.cos(b) * R, y - R * 0.5 + Math.sin(b) * R, r * 0.075, 0, TAU); g.fill();
+    this.needle(g, r, Math.max(-50, Math.min(50, (s.turnRate || 0) / D * 20 / 3)), 0.84, r * 0.07); this.hub(g, r);
+  }
+  heading(g, r, s) {
+    const h = ((s.psi / D) % 360 + 360) % 360;
+    for (let d = 0; d < 360; d += 10) this.tick(g, r, d - h, d % 30 === 0 ? 0.13 : 0.07, d % 30 === 0 ? 2.5 : 1.3);
+    for (let d = 0; d < 360; d += 30) { g.save(); g.rotate((d - h) * D); g.fillStyle = d % 90 ? INK : AMBER; g.font = font(r * 0.21, d % 90 === 0); g.fillText({ 0: "N", 90: "E", 180: "S", 270: "W" }[d] ?? String(d / 10), 0, -r * 0.69); g.restore(); }
+    if (s.hdgBug !== null && s.hdgBug !== undefined) this.bug(g, r, s.hdgBug / D - h, MAG);
+    g.fillStyle = AMBER; g.beginPath(); g.moveTo(0, -r * 0.96); g.lineTo(-r * 0.05, -r * 1.05); g.lineTo(r * 0.05, -r * 1.05); g.fill();
+    g.strokeStyle = AMBER; g.lineWidth = r * 0.055; g.beginPath(); g.moveTo(0, -r * 0.42); g.lineTo(0, r * 0.1); g.moveTo(-r * 0.27, -r * 0.14); g.lineTo(r * 0.27, -r * 0.14); g.moveTo(-r * 0.11, r * 0.08); g.lineTo(r * 0.11, r * 0.08); g.stroke();
+    this.window(g, r, r * 0.33, String(Math.round(h) % 360).padStart(3, "0") + "°");
+  }
+  horizon(g, r, s) {
+    const { phi, theta, fpa, fd } = s, ppd = r / 25;                                                  // pixels per degree of pitch
+    g.save(); g.beginPath(); g.arc(0, 0, r * 0.97, 0, TAU); g.clip(); g.rotate(-phi);
+    const off = Math.max(-1.7 * r, Math.min(1.7 * r, theta / D * ppd));
+    g.fillStyle = "#6fa8d3"; g.fillRect(-2 * r, -4 * r, 4 * r, 4 * r + off); g.fillStyle = "#6f5233"; g.fillRect(-2 * r, off, 4 * r, 4 * r);
     g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.moveTo(-2 * r, off); g.lineTo(2 * r, off); g.stroke();
-    g.font = "11px system-ui"; g.fillStyle = "#fff"; g.lineWidth = 1.4; g.textBaseline = "middle";
-    for (let p = -30; p <= 30; p += 5) {
-      if (!p) continue;
-      const y = off - p * ppd, w = p % 10 === 0 ? r * 0.42 : r * 0.2;
-      g.beginPath(); g.moveTo(-w / 2, y); g.lineTo(w / 2, y); g.stroke();
-      if (p % 10 === 0) { g.fillText(Math.abs(p), w / 2 + 4, y); }
+    g.fillStyle = "#fff"; g.font = font(r * 0.13); g.lineWidth = 1.4;
+    for (let p = -30; p <= 30; p += 5) if (p) {
+      const y = off - p * ppd, w = p % 10 === 0 ? r * 0.42 : r * 0.2; g.beginPath(); g.moveTo(-w / 2, y); g.lineTo(w / 2, y); g.stroke();
+      if (p % 10 === 0) g.fillText(Math.abs(p), w / 2 + r * 0.13, y + 1);
     }
-    // flight path marker (velocity vector)
-    if (Number.isFinite(fpa)) {
-      const y = off - fpa / D * ppd;
-      g.strokeStyle = "#7CFF9A"; g.lineWidth = 2; g.beginPath(); g.arc(0, y, 6, 0, 2 * Math.PI);
-      g.moveTo(-16, y); g.lineTo(-6, y); g.moveTo(6, y); g.lineTo(16, y); g.moveTo(0, y - 6); g.lineTo(0, y - 12); g.stroke();
+    if (Number.isFinite(fpa)) {                                                                       // where the aircraft is really going
+      const y = off - fpa / D * ppd, q = r * 0.07; g.strokeStyle = GREEN; g.lineWidth = 2; g.beginPath(); g.arc(0, y, q, 0, TAU);
+      g.moveTo(-2.4 * q, y); g.lineTo(-q, y); g.moveTo(q, y); g.lineTo(2.4 * q, y); g.moveTo(0, y - q); g.lineTo(0, y - 2 * q); g.stroke();
     }
     g.restore();
-    // roll scale and pointer
-    g.save(); g.translate(cx, cy); g.strokeStyle = "#fff"; g.lineWidth = 1.5;
-    for (const a of [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60]) {
-      const t = (a - 90) * D, l = a % 30 === 0 ? 10 : 6;
-      g.beginPath(); g.moveTo(Math.cos(t) * r, Math.sin(t) * r); g.lineTo(Math.cos(t) * (r - l), Math.sin(t) * (r - l)); g.stroke();
+    for (const a of [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60]) this.tick(g, r, a, a % 30 === 0 ? 0.12 : 0.07, 2);
+    g.save(); g.rotate(-phi); g.fillStyle = AMBER; g.beginPath(); g.moveTo(0, -r * 0.86); g.lineTo(-r * 0.07, -r * 0.72); g.lineTo(r * 0.07, -r * 0.72); g.fill(); g.restore();
+    g.strokeStyle = AMBER; g.lineWidth = r * 0.055; g.lineJoin = "round"; g.beginPath();
+    g.moveTo(-r * 0.62, 0); g.lineTo(-r * 0.24, 0); g.lineTo(-r * 0.14, r * 0.1); g.moveTo(r * 0.62, 0); g.lineTo(r * 0.24, 0); g.lineTo(r * 0.14, r * 0.1); g.stroke();
+    g.fillStyle = AMBER; g.beginPath(); g.arc(0, 0, r * 0.045, 0, TAU); g.fill();
+    if (fd) {                                                                                         // flight director: bars move toward the commanded pitch and bank
+      const lim = r * 0.62, c = v => Math.max(-lim, Math.min(lim, v)), dy = c(-(fd.theta - theta) / D * ppd), dx = c((fd.phi - phi) / D * r * 0.03);
+      g.strokeStyle = MAG; g.lineWidth = Math.max(2, r * 0.04); g.beginPath(); g.moveTo(-r * 0.45, dy); g.lineTo(r * 0.45, dy); g.moveTo(dx, -r * 0.45); g.lineTo(dx, r * 0.45); g.stroke();
     }
-    g.rotate(-phi); g.fillStyle = "#ffd84d"; g.beginPath(); g.moveTo(0, -r + 12); g.lineTo(-7, -r + 24); g.lineTo(7, -r + 24); g.fill();
-    g.restore();
-    // aircraft symbol
-    g.strokeStyle = "#ffd84d"; g.lineWidth = 4; g.beginPath();
-    g.moveTo(cx - r * 0.55, cy); g.lineTo(cx - r * 0.18, cy); g.lineTo(cx - r * 0.1, cy + 8);
-    g.moveTo(cx + r * 0.55, cy); g.lineTo(cx + r * 0.18, cy); g.lineTo(cx + r * 0.1, cy + 8); g.stroke();
-    g.fillStyle = "#ffd84d"; g.fillRect(cx - 3, cy - 3, 6, 6);
-    // flight director (split cue, aircraft-fixed): bars move toward the commanded pitch and bank
-    if (fd) {
-      const lim = r * 0.62;
-      const dy = Math.max(-lim, Math.min(lim, -(fd.theta - theta) / D * ppd));
-      const dx = Math.max(-lim, Math.min(lim, (fd.phi - phi) / D * (r * 0.6 / 20)));
-      g.strokeStyle = "rgba(0,0,0,0.55)"; g.lineWidth = 6; g.lineCap = "round";
-      g.beginPath(); g.moveTo(cx - r * 0.45, cy + dy); g.lineTo(cx + r * 0.45, cy + dy); g.moveTo(cx + dx, cy - r * 0.45); g.lineTo(cx + dx, cy + r * 0.45); g.stroke();
-      g.strokeStyle = "#e06cff"; g.lineWidth = 3;
-      g.beginPath(); g.moveTo(cx - r * 0.45, cy + dy); g.lineTo(cx + r * 0.45, cy + dy); g.moveTo(cx + dx, cy - r * 0.45); g.lineTo(cx + dx, cy + r * 0.45); g.stroke();
-      g.lineCap = "butt";
-    }
-    g.strokeStyle = "rgba(255,255,255,0.6)"; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, r, 0, 2 * Math.PI); g.stroke();
   }
-  tape(x, cy, size, val, step, unit, trend, left, bugs) {
-    const g = this.g, h = size, w = 64, pps = h / 12;          // pixels per tape step
-    g.save();
-    g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, x - w / 2, cy - h / 2, w, h, 6); g.fill();
-    g.beginPath(); g.rect(x - w / 2, cy - h / 2, w, h); g.clip();
-    g.strokeStyle = "#cfd8e3"; g.fillStyle = "#e8eef5"; g.font = "11px ui-monospace, Consolas, monospace"; g.textBaseline = "middle";
-    const base = Math.floor(val / step) * step;
-    for (let v = base - 6 * step; v <= base + 6 * step; v += step) {
-      const y = cy - (v - val) / step * pps;
-      const big = v % (step * 2) === 0;
-      g.beginPath(); g.moveTo(left ? x + w / 2 - (big ? 10 : 6) : x - w / 2, y); g.lineTo(left ? x + w / 2 : x - w / 2 + (big ? 10 : 6), y); g.stroke();
-      if (big && (v >= 0 || !left)) { g.textAlign = left ? "right" : "left"; g.fillText(v, left ? x + w / 2 - 13 : x - w / 2 + 13, y); }
+  // ------------------------------------------------------------- over the windscreen
+  messages(g, s) {
+    const W = this.ow, H = this.oh, small = W <= 700 || H < 330;
+    g.textBaseline = "middle"; g.textAlign = "center";
+    const box = (lines, y, px, back, ink) => {
+      g.font = font(px, true); const lh = px * 1.35, w = Math.max(...lines.map(l => g.measureText(l).width)) + px * 1.8, h = lines.length * lh + px * 0.8;
+      g.fillStyle = back; g.fillRect(W / 2 - w / 2, y, w, h); g.fillStyle = ink; lines.forEach((l, i) => g.fillText(l, W / 2, y + px * 0.4 + lh * (i + 0.5))); return y + h;
+    };
+    let low = H - (small ? 12 : 26);
+    if (s.show && s.fma) {                                                                            // annunciator lights: power, lateral, vertical, status
+      const cells = [...s.fma.modes, [s.fma.ap ? "AP" : "", s.fma.fd ? "FD" : ""].filter(Boolean).join(" ")], cw = Math.min(104, (W - 24) / 4), x0 = W / 2 - 2 * cw, h = 28; low -= h;
+      cells.forEach((t, i) => { g.fillStyle = "#101211"; g.fillRect(x0 + i * cw + 2, low, cw - 4, h); g.fillStyle = i === 3 ? INK : GREEN; g.font = font(13, true); g.fillText(t, x0 + (i + 0.5) * cw, low + h / 2 + 1); });
+      low -= 8;
     }
-    if (bugs) for (const [v, col] of bugs) {
-      const y = Math.max(cy - h / 2 + 4, Math.min(cy + h / 2 - 4, cy - (v - val) / step * pps));   // parked at the edge when off-scale
-      g.fillStyle = col; g.fillRect(left ? x + w / 2 - 6 : x - w / 2, y - 2.5, 6, 5);
+    if (s.apDisc) { box(["Autopilot off"], low - 32, 15, AMBER, "#111"); low -= 40; }
+    if (s.warning) { g.font = font(15, true); const l = wrapText(g, s.warning, W - 60); box(l, low - l.length * 20.25 - 12, 15, AMBER, "#111"); }
+    if (s.message) {
+      const px = small ? 16 : 21, top = small ? 44 : 40; g.font = font(px, true);
+      let y = box(wrapText(g, s.message, W - 70), top, px, s.messageColor, "#fff");
+      if (s.submessage) { const p2 = small ? 13 : 15; g.font = font(p2); const l = wrapText(g, s.submessage, Math.min(W - 40, 760)), w = Math.max(...l.map(q => g.measureText(q).width)) + 20, lh = p2 * 1.4;
+        g.fillStyle = "#f6f2e4"; g.fillRect(W / 2 - w / 2, y, w, l.length * lh + 10); g.fillStyle = "#1a211c"; l.forEach((q, i) => g.fillText(q, W / 2, y + 5 + lh * (i + 0.5))); }
     }
-    if (trend) { g.strokeStyle = "#7CFF9A"; g.lineWidth = 3; g.beginPath(); g.moveTo(x + (left ? w / 2 - 2 : -w / 2 + 2), cy); g.lineTo(x + (left ? w / 2 - 2 : -w / 2 + 2), cy - trend / step * pps); g.stroke(); }
-    g.restore();
-    // current value box
-    g.fillStyle = "#0a0e14"; g.strokeStyle = "#fff"; g.lineWidth = 1.5;
-    roundRect(g, x - w / 2 - 4, cy - 14, w + 8, 28, 4); g.fill(); g.stroke();
-    g.fillStyle = "#fff"; g.font = "700 15px ui-monospace, Consolas, monospace"; g.textAlign = "center"; g.textBaseline = "middle";
-    g.fillText(Math.round(val), x, cy);
-    g.font = "600 10px system-ui"; g.fillStyle = "#9fb3c8"; g.fillText(unit, x, cy - h / 2 - 9); g.textAlign = "left";
-  }
-  heading(cx, y, w, psi, bug) {
-    const g = this.g, hdg = ((psi / D) % 360 + 360) % 360, ppd = w / 70;
-    g.save(); g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, cx - w / 2, y - 12, w, 28, 6); g.fill();
-    g.beginPath(); g.rect(cx - w / 2, y - 12, w, 28); g.clip();
-    g.strokeStyle = "#cfd8e3"; g.fillStyle = "#e8eef5"; g.font = "11px ui-monospace, Consolas, monospace"; g.textAlign = "center"; g.textBaseline = "middle";
-    for (let d = Math.floor(hdg / 5) * 5 - 40; d <= hdg + 40; d += 5) {
-      const x = cx + (d - hdg) * ppd, dd = ((d % 360) + 360) % 360;
-      g.beginPath(); g.moveTo(x, y - 12); g.lineTo(x, y - (dd % 10 === 0 ? 4 : 8)); g.stroke();
-      if (dd % 10 === 0) g.fillText(({ 0: "N", 90: "E", 180: "S", 270: "W" })[dd] ?? String(dd / 10).padStart(2, "0"), x, y + 6);
-    }
-    if (bug !== null && bug !== undefined) {           // selected heading / course bug (magenta)
-      let d = ((bug / D - hdg) % 360 + 540) % 360 - 180;
-      const bx = cx + Math.max(-35, Math.min(35, d)) * ppd;
-      g.fillStyle = "#e06cff"; g.fillRect(bx - 5, y + 10, 10, 6);
-    }
-    g.restore();
-    g.fillStyle = "#ffd84d"; g.beginPath(); g.moveTo(cx, y - 12); g.lineTo(cx - 6, y - 20); g.lineTo(cx + 6, y - 20); g.fill();
-    g.font = "700 12px ui-monospace, Consolas, monospace"; g.textAlign = "center"; g.fillStyle = "#fff";
-    g.fillText(String(Math.round(hdg) % 360).padStart(3, "0") + "°", cx, y - 28); g.textAlign = "left";
-  }
-  vsi(x, cy, size, fpm) {
-    const g = this.g, h = size * 0.8, clamp = Math.max(-2000, Math.min(2000, fpm));
-    g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, x - 14, cy - h / 2, 28, h, 6); g.fill();
-    g.strokeStyle = "#7CFF9A"; g.lineWidth = 4; g.beginPath(); g.moveTo(x, cy); g.lineTo(x, cy - clamp / 2000 * h / 2); g.stroke();
-    g.fillStyle = "#e8eef5"; g.font = "10px ui-monospace, Consolas, monospace"; g.textAlign = "center";
-    g.fillText(`${Math.round(fpm / 10) * 10}`, x, cy + h / 2 + 10); g.fillText("FPM", x, cy - h / 2 - 8); g.textAlign = "left";
-  }
-  controls(x, y, s, st) {
-    const g = this.g;
-    g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, x - 10, y - 18, s + 20, s + 40, 8); g.fill();
-    g.strokeStyle = "rgba(255,255,255,0.35)"; g.lineWidth = 1; g.strokeRect(x, y, s, s);
-    g.beginPath(); g.moveTo(x + s / 2, y); g.lineTo(x + s / 2, y + s); g.moveTo(x, y + s / 2); g.lineTo(x + s, y + s / 2); g.stroke();
-    const px = x + s / 2 + st.stick[0] * s / 2, py = y + s / 2 + st.stick[1] * s / 2;
-    g.fillStyle = "#ffd84d"; g.beginPath(); g.arc(px, py, 6, 0, 2 * Math.PI); g.fill();
-    g.fillStyle = "#4dd2ff"; g.fillRect(x + s / 2 + st.pedal * s / 2 - 3, y + s + 6, 6, 8);
-    g.fillStyle = "#9fb3c8"; g.font = "600 10px system-ui"; g.fillText("STICK / RUDDER", x, y - 7);
+    g.textAlign = "left";
   }
 }
 
@@ -215,4 +154,3 @@ function wrapText(g, text, max) {
   }
   return lines;
 }
-function roundRect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
