@@ -9,16 +9,25 @@ export class Hud {
   resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.c.width = innerWidth * dpr; this.c.height = innerHeight * dpr; this.dpr = dpr;
-    // phones: the map credits sit at the bottom edge (index.html, max-width 700px); keep the instruments above them
-    this.foot = innerWidth <= 700 ? document.getElementById("attrib").offsetHeight + 8 : 0;
+    this.touch = document.body.classList.contains("touch");
+    // upright phones: the map credits sit at the bottom edge (index.html, same media query) with the
+    // touch controls above them; keep the instruments above both
+    this.narrow = matchMedia("(max-width: 700px) and (min-height: 501px)").matches;
+    const credits = this.narrow ? document.getElementById("attrib").offsetHeight + 8 : 0;
+    document.body.style.setProperty("--credits", credits + "px");
+    this.foot = this.narrow && this.touch ? credits + document.getElementById("touch").offsetHeight + 18 : credits;
+    const { size, base } = this.layout(innerWidth, innerHeight); this.top = base - size - 52;   // upper edge of the instruments
+  }
+  layout(W, H) {
+    const small = W < 900 || (this.touch && !this.narrow && H < 600);
+    return { size: small ? Math.min(150, W - 240) : 200, base: H - (this.narrow ? this.foot + 46 : 0) };   // narrow: room for the credits and a two-row readout strip
   }
   draw(s) {
     const g = this.g, dpr = this.dpr, W = this.c.width / dpr, H = this.c.height / dpr;
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
     if (!s.show) return;
-    const compact = W < 900, narrow = W <= 700;
-    const size = compact ? Math.min(150, W - 240) : 200;
-    const base = H - (narrow ? this.foot + 46 : 0);      // narrow: room for the credits and a two-row readout strip
+    const compact = W < 900, narrow = this.narrow, sides = this.touch && !narrow;   // sides: touch controls left and right
+    const { size, base } = this.layout(W, H);
     const cx = W / 2, cy = base - size / 2 - 52;
     this.attitude(cx, cy, size, s.phi, s.theta, s.fpa, s.fd);
     this.tape(cx - size / 2 - 52, cy, size, s.V * KT, 10, "KT", s.Vtrend * KT, true, s.speedBugs);
@@ -41,25 +50,33 @@ export class Hud {
     ];
     g.font = "600 12px ui-monospace, Consolas, monospace"; g.textBaseline = "middle";
     const cols = narrow ? 4 : 1, colW = narrow ? (W - 16) / 4 : 128, keyW = narrow ? 32 : 50, lines = rows.length / cols;
-    const bx = compact ? 16 : W - 300, by = narrow ? base + 7 : H - lines * 18 - 20;
-    g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, bx - 8, by - 14, cols * colW, lines * 18 + 10, 8); g.fill();
-    rows.forEach(([k, v], i) => { const x = bx + (i % cols) * colW, y = by + Math.floor(i / cols) * 18; g.fillStyle = "#9fb3c8"; g.fillText(k, x, y); g.fillStyle = "#f4f7fb"; g.fillText(v, x + keyW, y); });
+    const bx = sides ? 96 : compact ? 16 : W - 300, by = narrow ? base + 7 : H - lines * 18 - 20;
+    if (!sides || W > 800) {                               // no room beside the touch controls on a small phone held sideways
+      g.fillStyle = "rgba(10,14,20,0.55)"; roundRect(g, bx - 8, by - 14, cols * colW, lines * 18 + 10, 8); g.fill();
+      rows.forEach(([k, v], i) => { const x = bx + (i % cols) * colW, y = by + Math.floor(i / cols) * 18; g.fillStyle = "#9fb3c8"; g.fillText(k, x, y); g.fillStyle = "#f4f7fb"; g.fillText(v, x + keyW, y); });
+    }
     // control position box
-    if (!compact) this.controls(W - 150, H - 150, 120, s);
+    if (!compact && !sides) this.controls(W - 150, H - 150, 120, s);
     // messages
     if (s.message) {
-      g.font = "700 22px system-ui, sans-serif"; g.textAlign = "center";
-      const w = g.measureText(s.message).width + 40;
-      g.fillStyle = s.messageColor || "rgba(180,30,30,0.85)"; roundRect(g, W / 2 - w / 2, 70, w, 42, 10); g.fill();
-      g.fillStyle = "#fff"; g.fillText(s.message, W / 2, 91);
-      if (s.submessage) { g.font = "500 14px system-ui, sans-serif"; g.fillStyle = "rgba(255,255,255,0.92)"; g.fillText(s.submessage, W / 2, 128); }
+      const small = W <= 700 || (sides && H < 600), top = small ? 98 : 70, lh = small ? 23 : 28;   // small: below the folded panel
+      const room = sides ? W - 320 : W - 32;                                 // text wraps inside this width
+      g.font = `700 ${small ? 17 : 22}px system-ui, sans-serif`; g.textAlign = "center";
+      const lines = wrapText(g, s.message, room - 32), w = Math.max(...lines.map(l => g.measureText(l).width)) + 40, h = lines.length * lh + 14;
+      g.fillStyle = s.messageColor || "rgba(180,30,30,0.85)"; roundRect(g, W / 2 - w / 2, top, w, h, 10); g.fill();
+      g.fillStyle = "#fff"; lines.forEach((l, i) => g.fillText(l, W / 2, top + 7 + lh * (i + 0.5)));
+      if (s.submessage) {
+        g.font = "500 14px system-ui, sans-serif"; g.fillStyle = "rgba(255,255,255,0.92)";
+        wrapText(g, s.submessage, room).forEach((l, i) => g.fillText(l, W / 2, top + h + 16 + 19 * i));
+      }
       g.textAlign = "left";
     }
     if (s.warning) {
       g.font = "700 14px system-ui, sans-serif"; g.textAlign = "center";
-      const wy = cy - size / 2 - (s.fma ? 104 : 40), ww = g.measureText(s.warning).width + 28;
-      g.fillStyle = "rgba(230,140,0,0.9)"; roundRect(g, cx - ww / 2, wy, ww, 26, 6); g.fill();
-      g.fillStyle = "#111"; g.fillText(s.warning, cx, wy + 13); g.textAlign = "left";
+      const lines = wrapText(g, s.warning, W - 44), h = lines.length * 18 + 8, wy = cy - size / 2 - (s.fma ? 78 : 14) - h;
+      const ww = Math.max(...lines.map(l => g.measureText(l).width)) + 28;
+      g.fillStyle = "rgba(230,140,0,0.9)"; roundRect(g, cx - ww / 2, wy, ww, h, 6); g.fill();
+      g.fillStyle = "#111"; lines.forEach((l, i) => g.fillText(l, cx, wy + 4 + 18 * (i + 0.5))); g.textAlign = "left";
     }
   }
   // Flight-mode annunciator: throttle | lateral | vertical modes (green), AP / FD status.
@@ -189,4 +206,13 @@ export class Hud {
   }
 }
 
+// Split text into lines no wider than max, in the current font.
+function wrapText(g, text, max) {
+  const lines = [""];
+  for (const word of text.split(" ")) {
+    const next = lines[lines.length - 1] ? `${lines[lines.length - 1]} ${word}` : word;
+    if (lines[lines.length - 1] && g.measureText(next).width > max) lines.push(word); else lines[lines.length - 1] = next;
+  }
+  return lines;
+}
 function roundRect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }

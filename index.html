@@ -68,10 +68,35 @@
   a { color: #8cc8ff; }
   #attrib { position: fixed; right: 8px; top: 8px; font-size: 10.5px; color: rgba(255,255,255,0.75); background: rgba(0,0,0,0.35); padding: 3px 7px; border-radius: 6px; max-width: 60vw; text-align: right; }
   /* narrow screens: the wrapped credit line covered the panel button; keep it at the bottom edge instead */
-  @media (max-width: 700px) { #attrib { top: auto; bottom: 8px; left: 8px; right: 8px; max-width: none; } }
+  @media (max-width: 700px) and (min-height: 501px) { #attrib { top: auto; bottom: 8px; left: 8px; right: 8px; max-width: none; } }
+  #no3d { position: fixed; top: 32%; left: 24px; right: 24px; margin: 0; text-align: center; font-size: 14px; }
+  @media (min-width: 900px) { #no3d { left: 324px; } }
+  /* touch controls: a bar above the credits on an upright phone, left and right columns otherwise */
+  #touch { display: none; position: fixed; left: 12px; right: 12px; bottom: calc(var(--credits, 0px) + 8px); height: 132px; pointer-events: none;
+    justify-content: space-between; gap: 10px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  body.touch #touch { display: flex; }
+  #touch > *, #tMid > * { pointer-events: auto; touch-action: none; }
+  #tThrottle, #tStick, #tRudder, #touch button { position: relative; background: var(--panel); border: 1px solid rgba(255,255,255,0.35); border-radius: 12px; color: var(--ink); font: 600 12px system-ui, sans-serif; }
+  #tThrottle { width: 58px; overflow: hidden; text-align: center; }
+  #tThrottle i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); opacity: .45; }
+  #tThrottle span, #tThrottle b { position: relative; display: block; padding-top: 6px; }
+  #tStick { width: 132px; }
+  #tStick::before, #tStick::after { content: ""; position: absolute; background: rgba(255,255,255,0.25); }
+  #tStick::before { left: 50%; top: 10px; bottom: 10px; width: 1px; } #tStick::after { top: 50%; left: 10px; right: 10px; height: 1px; }
+  #tStick i { position: absolute; left: calc(50% - 20px); top: calc(50% - 20px); width: 40px; height: 40px; border-radius: 50%; background: var(--accent); z-index: 1; }
+  #tMid { flex: 1; max-width: 190px; display: grid; grid-template: repeat(3, 1fr) / 1fr 1fr; gap: 6px; pointer-events: none; }
+  #tMid button { padding: 0; } #touch button:active { background: #26344a; border-color: var(--accent); }
+  #tRudder { grid-column: 1 / -1; display: grid; place-items: center; overflow: hidden; }
+  #tRudder i { position: absolute; top: 4px; bottom: 4px; width: 8px; margin-left: -4px; border-radius: 4px; background: #4dd2ff; }
+  @media (min-width: 701px), (max-height: 500px) {
+    #touch { height: 272px; align-items: end; display: none; }
+    body.touch #touch { display: grid; grid-template: 132px 132px / 58px 132px; gap: 8px; }
+    #tMid { grid-area: 1 / 2; width: 132px; height: 132px; } #tStick { grid-area: 2 / 2; height: 132px; } #tThrottle { grid-area: 2 / 1; height: 132px; }
+  }
+  .touch-only, body.touch .key-only { display: none; } body.touch .touch-only { display: table-row; }
   #help { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(5,8,14,0.6); }
   #help.open { display: flex; }
-  #help .card { background: #121a26; border: 1px solid var(--line); border-radius: 14px; padding: 22px 26px; max-width: 640px; }
+  #help .card { background: #121a26; border: 1px solid var(--line); border-radius: 14px; padding: 22px 26px; max-width: 640px; max-height: 100%; overflow: auto; }
   #help h2 { margin: 0 0 12px; font-size: 17px; }
   #help table { border-collapse: collapse; width: 100%; }
   #help td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -80,7 +105,19 @@
 </head>
 <body>
 <div id="view"></div>
+<p id="no3d" role="status" hidden>This browser cannot show the scenery (WebGL is off). The aircraft still flies: use the instruments below.</p>
 <canvas id="hud"></canvas>
+<div id="touch" role="group" aria-label="Touch flight controls">
+  <div id="tThrottle"><i></i><span>Throttle</span><b>0 %</b></div>
+  <div id="tMid">
+    <div id="tRudder"><i></i><span>Rudder</span></div>
+    <button type="button" data-hold="BracketRight" title="Trim nose down (hold)">Trim &darr;</button>
+    <button type="button" data-hold="BracketLeft" title="Trim nose up (hold)">Trim &uarr;</button>
+    <button type="button" data-hold="KeyB" title="Wheel brakes (hold)">Brake</button>
+    <button type="button" data-press="KeyP" title="Pause or continue">Pause</button>
+  </div>
+  <div id="tStick" title="Stick: drag down to raise the nose"><i></i></div>
+</div>
 <div id="panel">
   <header>
     <h1><span id="acName">Navion 6-DOF flight simulator</span><small id="acSub">Validated stability-derivative model, flown in real time</small></h1>
@@ -145,6 +182,7 @@
   <div class="card">
     <h2 id="helpTitle">Flying the Navion</h2>
     <table>
+      <tr class="touch-only"><td>Touch</td><td>Yellow stick: drag down to raise the nose, up to lower it, sideways to roll. It centres when you let go. Slide the throttle on the left and the rudder in its strip. Hold Brake or Trim</td></tr>
       <tr><td><kbd>S</kbd> / <kbd>↓</kbd> &nbsp; <kbd>W</kbd> / <kbd>↑</kbd></td><td>Pull back (nose up) / push (nose down)</td></tr>
       <tr><td><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd></td><td>Roll left / right (ailerons)</td></tr>
       <tr><td><kbd>Z</kbd></td><td>Autopilot on/off (holds attitude; select HDG, ALT, SPD or ILS APR in the panel). Moving the stick more than a third of its travel disconnects it</td></tr>
