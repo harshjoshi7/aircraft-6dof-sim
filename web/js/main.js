@@ -130,7 +130,9 @@ function resetOnApproach() {
   afterReset("3 mile final, runway " + (S.end === 0 ? S.ap.le.id : S.ap.he.id), "Trimmed for level flight: reduce throttle to start down the glide path. PAPI on the left: two white, two red");
 }
 
+function restartGusts() { if (S.wf.dry) S.wf.dry.started = false; }
 function afterReset(msg, sub) {
+  restartGusts(); S.lastAgl = NaN;
   input.stick = [0, 0]; input.pedal = 0;
   ap = newAutopilot(); S.apOn = false; S.fdOn = false; S.apDiscAt = -1e9; apButtons();
   S.crashed = false; S.t = 0; S.acc = 0; S.rec = []; S.nextRecT = 0; S.td = null; S.airborneFor = Math.hypot(S.x[3], S.x[4], S.x[5]) > 20 ? 10 : 0; S.contacts = [];
@@ -344,6 +346,10 @@ function step(c) {
   const agl = -S.x[2] - displayGround(S.x[0], S.x[1]);    // turbulence and wind-shear height only
   // The gust filter needs a steady airspeed. Standing still, the airspeed is the gusts themselves, and feeding
   // that back made them grow until the aircraft was thrown off the runway, so 15 m/s (below any flying speed) is the least used.
+  // It also carries its state from one height to the next. After a jump in height (terrain just loaded) that state
+  // no longer fits and gives huge gusts, so the filter starts again. afterReset() does the same.
+  if (Math.abs(agl - S.lastAgl) > 5) restartGusts();
+  S.lastAgl = agl;
   const ws = S.wf.sample(S.x, dcm(S.x), DT, Math.max(15, airspeed()), agl);
   env.wind = ws.W;
   env.gearUp = S.gearUp;
