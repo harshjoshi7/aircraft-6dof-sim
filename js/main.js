@@ -36,35 +36,41 @@ catch {                                    // no WebGL: fly on the instruments, 
   $("no3d").hidden = false;
 }
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 $("view").appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.3, 3.5e5);
+const camera = new THREE.PerspectiveCamera(60, 2, 0.3, 3.5e5);
 const sky = new SkySystem(scene, renderer);
 const plane = design ? buildDesign(design) : buildNavion(); scene.add(plane);
 const shadowTex = (() => { const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d"), r = g.createRadialGradient(64, 64, 4, 64, 64, 64);
   r.addColorStop(0, "rgba(0,0,0,1)"); r.addColorStop(0.55, "rgba(0,0,0,0.6)"); r.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = r; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
 const shadow = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: shadowTex, color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false, fog: false }));
 shadow.rotation.x = -Math.PI / 2; shadow.renderOrder = 11; scene.add(shadow);
-const hud = new Hud($("hud")); hud.resize();
+const hud = new Hud($("hud"), $("dials"));
 const input = new PilotInput(renderer.domElement);
 const drawTouch = bindTouchControls(input, $("touch"));
-const useTouch = () => { document.body.classList.add("touch"); hud.resize(); frameView(); };
-// The touch controls push the instruments up, so move the picture up too: the aircraft stays in the clear part of the screen.
-function frameView() {
-  if (hud.touch) camera.setViewOffset(innerWidth, innerHeight, 0, Math.max(0, innerHeight / 2 - (75 + hud.top) / 2), innerWidth, innerHeight);
+const useTouch = () => { document.body.classList.add("touch"); layout(); };
+// The picture fills what the instrument board leaves free. A wide, low windscreen keeps at most 90 degrees
+// across, so the horizon ahead does not shrink.
+const view = { w: 0, h: 0, board: 0 };
+const baseFov = () => Math.min(52, 2 * Math.atan(1 / camera.aspect) / D2R);
+function layout() {
+  hud.resize();                                    // sets the height of the dials, and with it the windscreen
+  hud.ow = view.w = $("out").clientWidth; hud.oh = view.h = $("out").clientHeight; view.board = innerHeight + innerWidth * 1e4;
+  hud.resize();
+  renderer.setSize(view.w, view.h); camera.aspect = view.w / Math.max(1, view.h); camera.fov = baseFov(); camera.updateProjectionMatrix();
 }
 if (matchMedia("(pointer: coarse)").matches) useTouch();
 else addEventListener("pointerdown", e => { if (e.pointerType === "touch" && !document.body.classList.contains("touch")) useTouch(); });
+if (design) { hud.vMax = Math.max(220, Math.ceil(1.35 * Math.max(0, ...(design.predict.vmax || [])) / KT / 20) * 20); hud.vsMax = 3000; }
 const orbit = new OrbitControls(camera, renderer.domElement); orbit.enabled = false; orbit.enableDamping = true;
 
 // ------------------------------------------------------------------ world state
 const S = {
   ap: null, frame: null, terrain: null, runway: null, end: 0,
   x: null, t: 0, acc: 0, paused: false, crashed: false, gearUp: false,
-  cam: "chase", camModes: ["chase", "cockpit", "tower", "orbit"], look: [0, 0],
+  cam: "cockpit", camModes: ["cockpit", "chase", "tower", "orbit"], look: [0, 0],
   wind: [0, 0, 0], turb: 0, contacts: [], airborneFor: 0, message: null, msgUntil: 0,
   rec: [], nextRecT: 0, td: null, lastV: 0, Vtrend: 0, showHud: true, diag: {}, nz: 1,
   apOn: false, fdOn: false, apDiscAt: -1e9,
@@ -97,6 +103,7 @@ function setAirport(i) {
   S.terrain = new Terrain(scene, S.frame, (N, E, h) => S.runway.flatten(N, E, h));
   $("end").innerHTML = `<option value="0">Runway ${S.ap.le.id}</option><option value="1">Runway ${S.ap.he.id}</option>`;
   $("end").value = String(S.end);
+  placeCard();
   $("apnote").textContent = `${S.ap.name}: ${S.ap.note}. Runway ${S.ap.le.id}/${S.ap.he.id}, ${Math.round(S.runway.L)} m x ${Math.round(S.runway.W)} m, elevation ${Math.round(S.runway.hA)} m.`;
   applySky(); applyClouds();
   resetOnRunway();
@@ -120,7 +127,7 @@ function resetOnApproach() {
   const C = dcm(S.x), w = S.wf.mean(h - aim.h);
   for (let i = 0; i < 3; i++) S.x[3 + i] += C[3 * i] * w[0] + C[3 * i + 1] * w[1] + C[3 * i + 2] * w[2];
   input.trim = tr.de; input.throttle = Math.min(1, tr.thrust / thrust(1, V, isa(h).rho)); S.gearUp = false;
-  afterReset("3 nm final, runway " + (S.end === 0 ? S.ap.le.id : S.ap.he.id), "Trimmed for level flight: reduce throttle to start down the glide path. PAPI on the left: two white, two red");
+  afterReset("3 mile final, runway " + (S.end === 0 ? S.ap.le.id : S.ap.he.id), "Trimmed for level flight: reduce throttle to start down the glide path. PAPI on the left: two white, two red");
 }
 
 function afterReset(msg, sub) {
@@ -131,7 +138,7 @@ function afterReset(msg, sub) {
   S.stopFor = 0; S.autolandDone = false; S.autolandResult = null; S.reversedFor = 0; S.reversedFlow = false;
   S.park = false; env.anchors = null;
   S.lastV = Math.hypot(S.x[3], S.x[4], S.x[5]);
-  flash(msg, sub, 6, "rgba(20,60,110,0.85)");
+  flash(msg, sub, 6, "#1b1e1c");
   placeCameraBehind();
 }
 function flash(msg, sub, secs, color) { S.message = { msg, sub, color }; S.msgUntil = performance.now() + secs * 1000; }
@@ -139,7 +146,26 @@ function flash(msg, sub, secs, color) { S.message = { msg, sub, color }; S.msgUn
 // ------------------------------------------------------------------ UI
 AIRPORTS.forEach((a, i) => $("airport").insertAdjacentHTML("beforeend", `<option value="${i}">${a.icao}: ${a.name}</option>`));
 $("airport").onchange = e => setAirport(+e.target.value);
-$("end").onchange = e => { S.end = +e.target.value; resetOnRunway(); };
+$("end").onchange = e => { S.end = +e.target.value; placeCard(); resetOnRunway(); };
+function placeCard() {
+  $("placeName").textContent = `${S.ap.name.split(",")[0]}, runway ${S.end === 0 ? S.ap.le.id : S.ap.he.id}`;
+  $("placeInfo").textContent = `${Math.round(S.runway.L).toLocaleString("en-GB")} m long, ${Math.round(S.runway.hA).toLocaleString("en-GB")} m up`;
+}
+// knobs on the board turn the same inputs as the settings card
+const knobs = [["time", "Time of day", () => $("timeLbl").textContent], ["clouds", "Cloud", () => $("cloudLbl").textContent],
+  ["wdir", "Wind from", () => `${$("wdir").value.padStart(3, "0")}°`], ["wspd", "Wind speed", () => `${$("wspd").value} kt`]].map(([id, name, text]) => {
+  const inp = $(id), lo = +inp.min, hi = +inp.max, st = +inp.step, el = document.createElement("div");
+  el.className = "knob"; el.tabIndex = 0; el.setAttribute("role", "slider"); el.setAttribute("aria-label", name); el.setAttribute("aria-valuemin", lo); el.setAttribute("aria-valuemax", hi);
+  el.innerHTML = `<i></i><div><b>${name}</b><span></span></div>`; $("knobs").appendChild(el);
+  const put = v => { inp.value = Math.min(hi, Math.max(lo, v)); inp.dispatchEvent(new Event("input")); };
+  el.addEventListener("pointerdown", e => { e.preventDefault(); el.setPointerCapture(e.pointerId); const x0 = e.clientX, y0 = e.clientY, v0 = +inp.value;
+    const move = q => put(v0 + (q.clientX - x0 - (q.clientY - y0)) / 180 * (hi - lo)); el.addEventListener("pointermove", move);
+    const end = () => { el.removeEventListener("pointermove", move); el.blur(); }; el.addEventListener("pointerup", end, { once: true }); el.addEventListener("pointercancel", end, { once: true }); });
+  el.addEventListener("keydown", e => { const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); put(+inp.value + d * Math.max(st, (hi - lo) / 40)); } });
+  return () => { const v = +inp.value; el.querySelector("i").style.transform = `rotate(${-140 + 280 * (v - lo) / (hi - lo)}deg)`; el.querySelector("span").textContent = text(); el.setAttribute("aria-valuenow", v); el.setAttribute("aria-valuetext", text()); };
+});
+const showKnobs = () => knobs.forEach(f => f());
+["time", "clouds", "wdir", "wspd"].forEach(id => $(id).addEventListener("input", showKnobs));
 $("btnRunway").onclick = () => resetOnRunway();
 $("btnApproach").onclick = () => resetOnApproach();
 const doy = Math.floor((Date.now() - Date.UTC(new Date().getUTCFullYear(), 0, 0)) / 864e5);
@@ -171,7 +197,9 @@ document.querySelectorAll("[data-cam]").forEach(b => b.onclick = () => setCam(b.
 $("btnHelp").onclick = () => $("help").classList.toggle("open");
 $("help").onclick = () => $("help").classList.remove("open");
 $("btnCsv").onclick = downloadCsv;
-$("panelToggle").onclick = () => $("panel").classList.toggle("collapsed");
+const settings = open => { $("panel").classList.toggle("collapsed", !(open ?? $("panel").classList.contains("collapsed"))); };
+$("panelToggle").onclick = () => { settings(false); $("btnMore").focus(); }; $("btnMore").onclick = () => settings(); $("place").onclick = () => { settings(true); $("airport").focus(); };
+addEventListener("keydown", e => { if (e.key === "Escape") { settings(false); $("help").classList.remove("open"); } });
 
 // ------------------------------------------------------------------ autopilot / flight director
 // The control laws are in autopilot.js (port of sixdof/autopilot.py). They run inside the fixed
@@ -193,7 +221,7 @@ function apStart() {               // initialise guidance with the current condi
   ap.V_sel = Math.round(m.V / KT) * KT;
 }
 function apEngage() {
-  if (!airborne()) { flash("AP: airborne only", "Engage the autopilot in flight", 2.5, "rgba(170,90,10,0.9)"); return false; }
+  if (!airborne()) { flash("The autopilot works in the air only", "Take off first, or start from the 3 mile final", 2.5, "#a35200"); return false; }
   if (S.fdOn) ap.sync(apM(), controls().de, input.throttle); else apStart();
   S.apOn = true; ap.on = true; S.apDiscAt = -1e9;
   return true;
@@ -203,7 +231,7 @@ function apDisengage(override) {
   S.apOn = false; ap.on = false;
   input.trim = Math.max(-10 * D2R, Math.min(10 * D2R, ap.out.de));   // trim takes over: no elevator jump
   if (override) S.apDiscAt = performance.now();
-  else flash("AP off", "", 1.5, "rgba(20,60,110,0.85)");
+  else flash("Autopilot off", "", 1.5, "#1b1e1c");
 }
 function apGuidance() { if (!S.apOn && !S.fdOn) { apStart(); S.fdOn = true; } }
 const rwyCourse = () => (S.end === 0 ? S.runway.hdg : S.runway.hdg + Math.PI);
@@ -228,7 +256,7 @@ function apField(id) {
   const el = $(id), raw = String(el.value).trim(), [range, what, unit] = AP_FIELD[id], [lo, hi] = range;
   const v = parseTarget(raw, el.validity?.badInput, range);
   if (v !== null) return v;
-  flash(`${what} not changed`, `${raw === "" ? "The field was empty" : `${raw}${unit} is outside ${lo}-${hi}${unit}`}: the previous target is kept`, 3, "rgba(170,90,10,0.9)");
+  flash(`${what} not changed`, `${raw === "" ? "The field was empty" : `${raw}${unit} is outside ${lo}-${hi}${unit}`}: the previous target is kept`, 3, "#a35200");
   apSelFields(true);
   return null;
 }
@@ -255,7 +283,7 @@ $("apAPR").onclick = () => {
   const dN = m.N - aim.N, dE = m.E - aim.E, along = dN * Math.cos(crs) + dE * Math.sin(crs), cross = -dN * Math.sin(crs) + dE * Math.cos(crs);
   const id = S.end === 0 ? S.ap.le.id : S.ap.he.id;
   if (!airborne() || along > -500 || along < -25000 || Math.abs(cross) > 2500 || Math.abs(wrap(m.psi - crs)) > 90 * D2R) {
-    flash("ILS APR not available", `Fly towards runway ${id} within 25 km and 2.5 km of the extended centreline (${hud.touch ? "the 3 nm final button" : "Y"} puts you on a 3 nm final)`, 4, "rgba(170,90,10,0.9)");
+    flash("The ILS is not available from here", `Fly towards runway ${id} within 25 km and 2.5 km of the extended centreline (${hud.touch ? "the 3 mile final button" : "Y"} puts you there)`, 4, "#a35200");
     return;
   }
   if (!S.apOn && !apEngage()) return;
@@ -272,7 +300,8 @@ $("selSpd").onchange = () => { if (S.apOn || S.fdOn) { const v = apField("selSpd
 function setCam(m) {
   S.cam = m; orbit.enabled = m === "orbit"; S.look = [0, 0];
   document.querySelectorAll("[data-cam]").forEach(b => b.classList.toggle("on", b.dataset.cam === m));
-  camera.fov = 60; camera.updateProjectionMatrix();
+  document.body.classList.toggle("cockpit", m === "cockpit");
+  camera.fov = baseFov(); camera.updateProjectionMatrix();
   if (m === "orbit") { const p = planePos(); orbit.target.copy(p); camera.position.copy(p).add(new THREE.Vector3(12, 5, 12)); }
   if (m === "chase") placeCameraBehind();
 }
@@ -280,7 +309,7 @@ let drag = null;
 renderer.domElement.addEventListener("pointerdown", e => { if (S.cam === "cockpit" || S.cam === "chase") drag = [e.clientX, e.clientY, ...S.look, e.pointerId]; });
 for (const t of ["pointerup", "pointercancel"]) addEventListener(t, e => { if (drag && e.pointerId === drag[4]) drag = null; });
 addEventListener("pointermove", e => { if (drag && e.pointerId === drag[4]) S.look = [drag[2] - (e.clientX - drag[0]) * 0.004, Math.max(-1.2, Math.min(1.2, drag[3] - (e.clientY - drag[1]) * 0.004))]; });
-addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); hud.resize(); frameView(); });
+addEventListener("resize", layout);
 
 function downloadCsv() {
   const cols = ["t", "N", "E", "h_msl", "V", "alpha_deg", "beta_deg", "phi_deg", "theta_deg", "psi_deg", "p_dps", "q_dps", "r_dps", "nz", "de_deg", "da_deg", "dr_deg", "throttle", "thrust_N"];
@@ -313,7 +342,9 @@ function step(c) {
   // wind: MIL-F-8785C log profile from the 20 ft wind, Dryden turbulence (sixdof/turbulence.py port),
   // held linear over the RK4 step so alpha-dot sees the gust rate
   const agl = -S.x[2] - displayGround(S.x[0], S.x[1]);    // turbulence and wind-shear height only
-  const ws = S.wf.sample(S.x, dcm(S.x), DT, airspeed(), agl);
+  // The gust filter needs a steady airspeed. Standing still, the airspeed is the gusts themselves, and feeding
+  // that back made them grow until the aircraft was thrown off the runway, so 15 m/s (below any flying speed) is the least used.
+  const ws = S.wf.sample(S.x, dcm(S.x), DT, Math.max(15, airspeed()), agl);
   env.wind = ws.W;
   env.gearUp = S.gearUp;
   if (S.apOn || S.fdOn) {
@@ -342,7 +373,7 @@ function checkReversedFlow() {
   if (S.reversedFor < REVERSED_FLOW.HOLD || S.reversedFlow) return;
   S.reversedFlow = true;
   flash("Tailwind: outside the flight model", "Air from behind is beyond the linear aerodynamic model, so the aircraft cannot be brought to rest here." +
-    (S.apOn && ap.lat === "ROLLOUT" ? " Autoland will not report a stop." : ""), 10, "rgba(170,90,10,0.9)");
+    (S.apOn && ap.lat === "ROLLOUT" ? " Autoland will not report a stop." : ""), 10, "#a35200");
 }
 // Autoland completion (rule in aplogic.js: three wheels down and ground speed below 0.3 m/s for 2 s).
 // A crash ends the flight first. Checked every physics step; reported once.
@@ -359,8 +390,8 @@ function checkAutolandStop() {
   S.autolandResult = { t: S.t, onRunway, s: loc.s, c: loc.c };
   apDisengage(false); S.fdOn = false; apButtons();
   S.park = true; S.parkThrottle = input.throttle;                       // hold the aircraft where it stopped
-  if (onRunway) flash("Autoland complete", "Stopped on the runway. Autopilot off, parking brake set (advance the throttle to release)", 6, "rgba(20,110,60,0.88)");
-  else flash("Stopped off the runway", "Autoland not completed. Autopilot off, parking brake set", 6, "rgba(170,90,10,0.9)");
+  if (onRunway) flash("Autoland complete", "Stopped on the runway. Autopilot off, parking brake set (advance the throttle to release)", 6, "#1f6b3c");
+  else flash("Stopped off the runway", "Autoland not completed. Autopilot off, parking brake set", 6, "#a35200");
 }
 // One flight-recorder row for the current state (simulation time S.t).
 function record(c) {
@@ -424,7 +455,7 @@ function checkGround(c) {
 }
 function crash(why) {
   S.crashed = true;
-  flash("CRASH", why + (hud.touch ? ". Open the menu and choose On the runway or 3 nm final." : ". Press R to reset on the runway or Y for a 3 nm final."), 1e6, "rgba(170,25,25,0.9)");
+  flash("CRASH", why + (hud.touch ? ". Press On the runway or 3 mile final to fly again." : ". Press R for the runway or Y for the 3 mile final."), 1e6, "#b3201b");
 }
 function touchdownReport(sink) {
   const aim = S.runway.aimPoint(S.end), loc = S.runway.local(S.x[0], S.x[1]), aimLoc = S.runway.local(aim.N, aim.E);
@@ -432,7 +463,7 @@ function touchdownReport(sink) {
   const onRunway = loc.s > 0 && loc.s < S.runway.L && Math.abs(loc.c) < S.runway.W / 2;
   const fpm = Math.round(sink * 196.85);
   const grade = !onRunway ? "off the runway" : fpm < 200 ? "smooth" : fpm < 400 ? "firm" : "hard";
-  flash(`Touchdown: ${fpm} ft/min (${grade})`, `${Math.abs(along).toFixed(0)} m ${along >= 0 ? "past" : "short of"} the aiming point, ${Math.abs(cross).toFixed(1)} m ${cross >= 0 ? "right" : "left"} of centreline, ${Math.round(airspeed() / KT)} kt`, 8, onRunway ? "rgba(20,110,60,0.88)" : "rgba(170,90,10,0.9)");
+  flash(`Touchdown: ${fpm} ft/min (${grade})`, `${Math.abs(along).toFixed(0)} m ${along >= 0 ? "past" : "short of"} the aiming point, ${Math.abs(cross).toFixed(1)} m ${cross >= 0 ? "right" : "left"} of centreline, ${Math.round(airspeed() / KT)} kt`, 8, onRunway ? "#1f6b3c" : "#a35200");
 }
 
 // ------------------------------------------------------------------ rendering helpers
@@ -471,7 +502,7 @@ function updateCamera(dt) {
     camera.position.set(side.E, aim.h + 22 - curvatureDrop(side.N, side.E), -side.N);
     camera.lookAt(p);
     const d = camera.position.distanceTo(p);
-    camera.fov = Math.max(1.5, Math.min(60, 2 * Math.atan(14 / d) / D2R)); camera.updateProjectionMatrix();
+    camera.fov = Math.max(1.5, Math.min(baseFov(), 2 * Math.atan(14 / d) / D2R)); camera.updateProjectionMatrix();
   } else if (S.cam === "orbit") {
     const delta = p.clone().sub(orbit.target);
     orbit.target.copy(p); camera.position.add(delta); orbit.update();
@@ -479,7 +510,17 @@ function updateCamera(dt) {
 }
 
 // ------------------------------------------------------------------ main loop
-let last = performance.now(), tileTimer = 0, cardTimer = 0;
+let last = performance.now(), tileTimer = 0, cardTimer = 0, counterTimer = 0;
+const COUNT = ["Power", "Above ground", "Angle of attack", "Sideslip", "Load", "Trim", "Gear", "Brakes"].map(k => {
+  const d = document.createElement("div"); d.innerHTML = `<span>${k}</span><b></b>`; $("counters").appendChild(d); return d.lastChild; });
+$("counters").insertAdjacentHTML("beforeend", `<div id="cYoke" title="Stick position"><div id="yoke"><i></i></div></div>`);
+function showCounters({ a, nz, agl }) {
+  const deg = v => Number.isFinite(v) ? `${(v / D2R).toFixed(1)}°` : "--", air = a.V > 10;
+  const put = [`${Math.round(input.throttle * 100)} %`, Number.isFinite(agl) ? `${Math.round(agl / 0.3048).toLocaleString("en-GB")} ft` : "--", air ? deg(a.alpha) : "--", air ? deg(a.beta) : "--", `${nz.toFixed(2)} g`, deg(input.trim), S.gearUp ? "up" : "down", S.park ? "parked" : input.brake > 0 ? "on" : "off"];
+  COUNT.forEach((e, i) => { if (e.textContent !== put[i]) e.textContent = put[i]; });
+  COUNT[7].classList.toggle("lit", S.park || input.brake > 0); COUNT[6].classList.toggle("lit", S.gearUp);
+  $("yoke").firstChild.style.transform = `translate(${input.stick[0] * 11}px, ${input.stick[1] * 11}px)`;
+}
 function frame(now) {
   requestAnimationFrame(frame);
   const dtReal = Math.min(0.1, (now - last) / 1000); last = now;
@@ -488,17 +529,17 @@ function frame(now) {
     if (ev === "pause") S.paused = !S.paused;
     if (ev === "reset") resetOnRunway();
     if (ev === "approach") resetOnApproach();
-    if (ev === "gear" && S.fixedGear) flash("Fixed gear", "This design's landing gear does not retract", 2.5, "rgba(20,60,110,0.85)");
-    else if (ev === "gear" && -S.x[2] - groundHeight(S.x[0], S.x[1]) > 3) { S.gearUp = !S.gearUp; flash(S.gearUp ? "Gear up" : "Gear down", "", 2, "rgba(20,60,110,0.85)"); }
+    if (ev === "gear" && S.fixedGear) flash("Fixed gear", "This design's landing gear does not retract", 2.5, "#1b1e1c");
+    else if (ev === "gear" && -S.x[2] - groundHeight(S.x[0], S.x[1]) > 3) { S.gearUp = !S.gearUp; flash(S.gearUp ? "Gear up" : "Gear down", "", 2, "#1b1e1c"); }
     if (ev === "help") $("help").classList.toggle("open");
-    if (ev === "hud") S.showHud = !S.showHud;
+    if (ev === "hud") { S.showHud = !S.showHud; document.body.classList.toggle("clean", !S.showHud); layout(); }
     if (ev === "autopilot") { S.apOn ? apDisengage(false) : apEngage(); apButtons(); }
-    if (ev === "mouse") flash(input.mouseYoke ? "Mouse yoke ON" : "Mouse yoke off", input.mouseYoke ? "Stick follows the mouse pointer from the screen centre" : "", 2.5, "rgba(20,60,110,0.85)");
+    if (ev === "mouse") flash(input.mouseYoke ? "Mouse yoke ON" : "Mouse yoke off", input.mouseYoke ? "Stick follows the mouse pointer from the middle of the view" : "", 2.5, "#1b1e1c");
   }
   // pilot override: stick moved beyond 0.35 disconnects the AP (flight director stays on)
   if (S.apOn && (Math.abs(input.stick[0]) > 0.35 || Math.abs(input.stick[1]) > 0.35)) { apDisengage(true); apButtons(); }
   if (S.crashed && S.apOn) { S.apOn = false; ap.on = false; apButtons(); }
-  if (S.park && input.throttle > S.parkThrottle + 0.02) { S.park = false; env.anchors = null; flash("Parking brake released", "", 2, "rgba(20,60,110,0.85)"); }
+  if (S.park && input.throttle > S.parkThrottle + 0.02) { S.park = false; env.anchors = null; flash("Parking brake released", "", 2, "#1b1e1c"); }
   const c = controls();
   if (!S.paused && !S.crashed) {
     S.acc += dtReal;
@@ -546,8 +587,10 @@ function frame(now) {
       (problems.length ? ` · ${problems.join(", ")}` : "");
     $("tiles").classList.toggle("warn", ts.elevMissing > 0 || elevDown);
   }
+  if ($("out").clientWidth !== view.w || $("out").clientHeight !== view.h) layout();
   renderer.render(scene, camera);
   if (hud.touch) drawTouch();
+  if ((counterTimer -= dtReal) < 0) { counterTimer = 0.1; showCounters({ a: a.diag, nz, agl: kg === null ? NaN : -S.x[2] - kg }); }
   // HUD
   const msg = S.message && performance.now() < S.msgUntil ? S.message : null;
   const aLim = design ? AC.alphaStall : 12 * D2R, linLimit = a.diag.alpha > aLim && !gnd.contacts.length;
@@ -557,15 +600,15 @@ function frame(now) {
     show: S.showHud, phi, theta, psi, V: a.diag.V, Vtrend: S.Vtrend, hMSL: -S.x[2], agl: kg === null ? NaN : -S.x[2] - kg,
     vs: -vN[2], fpa: a.diag.V > 5 ? Math.atan2(-vN[2], Math.hypot(vN[0], vN[1])) : NaN,
     alpha: a.diag.V > 10 ? a.diag.alpha : NaN, beta: a.diag.V > 10 ? a.diag.beta : NaN, nz, throttle: input.throttle, trim: input.trim, brake: input.brake, park: S.park, gearUp: S.gearUp,
-    stick: input.stick, pedal: input.pedal, speedBugs: [[Vlim / KT, "#ffb000"], ...(apG && ap.thr === "SPD" ? [[ap.V_sel / KT, MAG]] : [])],
+    slip: -(a.F[1] + gnd.F[1]) / AC.W, turnRate: (S.x[7] * Math.sin(phi) + S.x[8] * Math.cos(phi)) / Math.max(0.2, Math.cos(theta)), stick: input.stick, pedal: input.pedal, speedBugs: [[Vlim / KT, "#ffb000"], ...(apG && ap.thr === "SPD" ? [[ap.V_sel / KT, MAG]] : [])],
     altBugs: apG && ap.vert === "ALT" ? [[ap.h_sel / 0.3048, MAG]] : null,
     hdgBug: apG && (ap.lat === "HDG" || ap.lat === "LOC") ? (ap.lat === "LOC" ? ap.rwy.course : ap.psi_sel) : null,
     fma: apG ? { modes: ap.fma(), ap: S.apOn, fd: S.fdOn } : null,
     fd: apG && (S.fdOn || S.apOn) && ap.lat !== "ROLLOUT" ? { phi: ap.phi_cmd, theta: ap.vert === "PIT" ? ap.th_hold : ap.th_cmd } : null,
     apDisc: performance.now() - S.apDiscAt < 4000 ? (performance.now() - S.apDiscAt) % 500 < 330 : false,
-    message: msg ? msg.msg : (S.paused ? "PAUSED" : null), submessage: msg ? msg.sub : (S.paused ? (hud.touch ? "Tap Pause to continue" : "Press P to continue") : null),
-    messageColor: msg ? msg.color : "rgba(20,60,110,0.85)",
-    warning: linLimit ? design ? "STALL: push the nose down" : "α above 12°: outside the linear aero model's validity" : null,
+    message: msg ? msg.msg : (S.paused ? "Paused" : null), submessage: msg ? msg.sub : (S.paused ? (hud.touch ? "Tap Pause to continue" : "Press P to continue") : null),
+    messageColor: msg && msg.color ? msg.color : "#1b1e1c",
+    warning: linLimit ? design ? "STALL: push the nose down" : "Angle of attack above 12°: outside the range of the linear model" : null,
   });
 }
 
@@ -578,10 +621,13 @@ if (design) {
   if (!design.retract) S.fixedGear = true;
 }
 applyWind();
-if (innerWidth < 900) $("panel").classList.add("collapsed");   // keep the view clear on narrow screens
-setAirport(0);
-setCam("chase");
-if (designError) flash("Design not loaded", `Flying the Navion instead: ${designError}. Open the design in Wingwright and press Fly this design again`, 12, "rgba(170,90,10,0.9)");
+if (design && innerWidth >= 1100) settings(true);   // a design starts with its flight-test card open
+layout();
+// a click leaves no focus on the board, so the space bar stays the wheel brake
+$("board").addEventListener("click", e => { if (e.detail) e.target.closest("button")?.blur(); });
+setAirport(0); showKnobs();
+setCam("cockpit");
+if (designError) flash("Design not loaded", `Flying the Navion instead: ${designError}. Open the design in Wingwright and press Fly this design again`, 12, "#a35200");
 requestAnimationFrame(frame);
 window.__setSeed = n => { windSeed = n; S.wf = new WindField({ W20: S.wind, turbW20: S.turb * 45 * KT, seed: n }); };
 window.__sim = S; window.__input = input; window.__euler = () => eulerFromQuat(S.x); window.__ap = () => ap;   // for automated checks

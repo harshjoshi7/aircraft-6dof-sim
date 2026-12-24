@@ -20,7 +20,7 @@ export class PilotInput {
     });
     addEventListener("keyup", e => { this.keys.delete(e.code); this.keyOf.delete(e.code); });
     addEventListener("blur", () => { this.keys.clear(); this.keyOf.clear(); });
-    el.addEventListener("mousemove", e => { this.mouse = [e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1]; });
+    el.addEventListener("mousemove", e => { this.mouse = [e.clientX / el.clientWidth * 2 - 1, e.clientY / el.clientHeight * 2 - 1]; });
   }
   onPress(code) {
     const map = { KeyC: "camera", KeyP: "pause", KeyR: "reset", KeyY: "approach", KeyG: "gear", KeyH: "help", KeyM: "mouse", KeyV: "hud", KeyZ: "autopilot" };
