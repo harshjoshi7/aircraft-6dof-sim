@@ -97,15 +97,16 @@ export function buildNavion() {
   };
   parts.legs = [leg(1.9, 0), leg(-0.35, -1.3), leg(-0.35, 1.3)];
   root.add(gear); parts.gear = gear;
-  // instrument panel (seen from the cockpit view)
+  // instrument panel, seen through the canopy from outside; the cockpit view has the painted board instead
+  const dash = new THREE.Group(); root.add(dash); parts.dash = dash;
   const panelMat = new THREE.MeshStandardMaterial({ color: 0x555b64, roughness: 0.8, emissive: 0x24282e });
-  const panel = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.92, 0.34), panelMat); panel.position.set(1.42, 0, -0.5); root.add(panel);
-  const glare = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.94, 0.03), new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.9, emissive: 0x101215 })); glare.position.set(1.3, 0, -0.665); root.add(glare);
+  const panel = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.92, 0.34), panelMat); panel.position.set(1.42, 0, -0.5); dash.add(panel);
+  const glare = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.94, 0.03), new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.9, emissive: 0x101215 })); glare.position.set(1.3, 0, -0.665); dash.add(glare);
   for (const [y, z] of [[-0.36, -0.55], [-0.2, -0.55], [-0.04, -0.55], [-0.36, -0.4], [-0.2, -0.4], [-0.04, -0.4]]) {
     const gauge = new THREE.Mesh(new THREE.CircleGeometry(0.065, 24), new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.4 }));
-    gauge.rotation.y = -Math.PI / 2; gauge.position.set(1.385, y, z); root.add(gauge);
+    gauge.rotation.y = -Math.PI / 2; gauge.position.set(1.385, y, z); dash.add(gauge);
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.065, 0.075, 24), new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 0.8, roughness: 0.3 }));
-    ring.rotation.y = -Math.PI / 2; ring.position.set(1.384, y, z); root.add(ring);
+    ring.rotation.y = -Math.PI / 2; ring.position.set(1.384, y, z); dash.add(ring);
   }
   root.traverse(o => { if (o.isMesh) { o.castShadow = true; } });
   root.userData.parts = parts;
@@ -173,9 +174,10 @@ export function buildDesign(s) {
     gear.add(l); parts.legs.push(l);
   }
   root.add(gear); parts.gear = gear;
-  // glare shield for the cockpit view, and where the pilot's eye is
+  // glare shield, and where the pilot's eye is
   const glare = mesh(new THREE.BoxGeometry(0.3, 0.8 * g.w, 0.02), new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.9, emissive: 0x101215 }));
   glare.position.set(at(0.17), 0, -0.44 * g.w);
+  parts.dash = glare;
   parts.eye = [at(0.3), -0.28 * g.w, -0.72 * g.w];
   root.traverse(o => { if (o.isMesh) o.castShadow = true; });
   root.userData.parts = parts;
