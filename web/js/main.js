@@ -313,7 +313,9 @@ function step(c) {
   // wind: MIL-F-8785C log profile from the 20 ft wind, Dryden turbulence (sixdof/turbulence.py port),
   // held linear over the RK4 step so alpha-dot sees the gust rate
   const agl = -S.x[2] - displayGround(S.x[0], S.x[1]);    // turbulence and wind-shear height only
-  const ws = S.wf.sample(S.x, dcm(S.x), DT, airspeed(), agl);
+  // The gust filter needs a steady airspeed. Standing still, the airspeed is the gusts themselves, and feeding
+  // that back made them grow until the aircraft was thrown off the runway, so 15 m/s (below any flying speed) is the least used.
+  const ws = S.wf.sample(S.x, dcm(S.x), DT, Math.max(15, airspeed()), agl);
   env.wind = ws.W;
   env.gearUp = S.gearUp;
   if (S.apOn || S.fdOn) {
