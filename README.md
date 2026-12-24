@@ -52,7 +52,7 @@ Then open http://127.0.0.1:8767 in Edge or Chrome. The live version is at
 https://harshjoshi7.github.io/aircraft-6dof-sim/ (the `gh-pages` branch, published from `web/` with
 `git subtree push --prefix web origin gh-pages`).
 Internet access is needed for the map tiles and for Three.js (loaded from the jsDelivr CDN,
-pinned to version 0.170.0). Press `H` in the simulator for the controls.
+pinned to version 0.170.0). Press `H` in the simulator for the controls; phones and tablets get an on-screen stick, throttle and rudder.
 
 **Check the browser flight model against Python** (needs Node.js; also run by pytest):
 
@@ -508,7 +508,7 @@ web/js/runway.js       runway geometry, markings, lights, PAPI, terrain flatteni
 web/js/sky.js          sky, sun, clouds
 web/js/aircraft3d.js   Navion 3D model with moving control surfaces
 web/js/hud.js          primary flight display overlay, FMA, flight director, target bugs
-web/js/controls.js     keyboard, mouse-yoke and gamepad input
+web/js/controls.js     keyboard, mouse-yoke, gamepad and touch input
 web/replay.html        replay viewer for the validated Python scenarios
 tests/js/check_model.mjs  browser model vs Python model
 tests/js/check_design.mjs Wingwright designs flown headless

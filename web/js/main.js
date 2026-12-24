@@ -8,7 +8,7 @@ import { AIRPORTS } from "./airports.js";
 import { SkySystem } from "./sky.js";
 import { buildNavion, buildDesign, animateNavion } from "./aircraft3d.js";
 import { Hud } from "./hud.js";
-import { PilotInput } from "./controls.js";
+import { PilotInput, bindTouchControls } from "./controls.js";
 import { Autopilot, measure as apMeasure, wrap } from "./autopilot.js";
 import { AUTOLAND_STOP, stopTimer, AP_TARGET, parseTarget, reversedFlowTimer, REVERSED_FLOW } from "./aplogic.js";
 import { WindField } from "./turbulence.js";
@@ -29,7 +29,12 @@ const tas = (eas, h) => eas * Math.sqrt(1.225 / isa(h).rho);            // equiv
 const AP_SPD = design ? [Math.ceil(1.1 * design.predict.vsEAS / KT), 220] : AP_TARGET.spd;
 
 // ------------------------------------------------------------------ renderer and scene
-const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, powerPreference: "high-performance" });
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, powerPreference: "high-performance" }); }
+catch {                                    // no WebGL: fly on the instruments, with a note where the scenery would be
+  renderer = { domElement: document.createElement("div"), setPixelRatio() {}, setSize() {}, render() {} };
+  $("no3d").hidden = false;
+}
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -45,6 +50,14 @@ const shadow = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasic
 shadow.rotation.x = -Math.PI / 2; shadow.renderOrder = 11; scene.add(shadow);
 const hud = new Hud($("hud")); hud.resize();
 const input = new PilotInput(renderer.domElement);
+const drawTouch = bindTouchControls(input, $("touch"));
+const useTouch = () => { document.body.classList.add("touch"); hud.resize(); frameView(); };
+// The touch controls push the instruments up, so move the picture up too: the aircraft stays in the clear part of the screen.
+function frameView() {
+  if (hud.touch) camera.setViewOffset(innerWidth, innerHeight, 0, Math.max(0, innerHeight / 2 - (75 + hud.top) / 2), innerWidth, innerHeight);
+}
+if (matchMedia("(pointer: coarse)").matches) useTouch();
+else addEventListener("pointerdown", e => { if (e.pointerType === "touch" && !document.body.classList.contains("touch")) useTouch(); });
 const orbit = new OrbitControls(camera, renderer.domElement); orbit.enabled = false; orbit.enableDamping = true;
 
 // ------------------------------------------------------------------ world state
@@ -93,7 +106,7 @@ function resetOnRunway() {
   const th = S.runway.threshold(S.end);
   S.x = [th.N, th.E, -(th.h + GEAR.points[1].r[2] - 0.07), 0, 0, 0, 0, 0, 0, ...quatFromEuler(0, 0, th.hdg)];
   input.throttle = 0; input.trim = design ? trimLevel(tas(1.2 * design.predict.vsEAS, th.h), th.h).de : -2 * D2R; S.gearUp = false;
-  afterReset("Ready for take-off", `Runway ${S.end === 0 ? S.ap.le.id : S.ap.he.id}: full throttle (+ or PageUp), rotate with S / Down arrow at about ${design ? Math.round(tas(design.vRotate, th.h) / KT) : 55} kt`);
+  afterReset("Ready for take-off", `Runway ${S.end === 0 ? S.ap.le.id : S.ap.he.id}: ${hud.touch ? "full throttle, then drag the stick down" : "full throttle (+ or PageUp), rotate with S / Down arrow"} at about ${design ? Math.round(tas(design.vRotate, th.h) / KT) : 55} kt`);
 }
 
 function resetOnApproach() {
@@ -242,7 +255,7 @@ $("apAPR").onclick = () => {
   const dN = m.N - aim.N, dE = m.E - aim.E, along = dN * Math.cos(crs) + dE * Math.sin(crs), cross = -dN * Math.sin(crs) + dE * Math.cos(crs);
   const id = S.end === 0 ? S.ap.le.id : S.ap.he.id;
   if (!airborne() || along > -500 || along < -25000 || Math.abs(cross) > 2500 || Math.abs(wrap(m.psi - crs)) > 90 * D2R) {
-    flash("ILS APR not available", `Fly towards runway ${id} within 25 km and 2.5 km of the extended centreline (Y puts you on a 3 nm final)`, 4, "rgba(170,90,10,0.9)");
+    flash("ILS APR not available", `Fly towards runway ${id} within 25 km and 2.5 km of the extended centreline (${hud.touch ? "the 3 nm final button" : "Y"} puts you on a 3 nm final)`, 4, "rgba(170,90,10,0.9)");
     return;
   }
   if (!S.apOn && !apEngage()) return;
@@ -264,10 +277,10 @@ function setCam(m) {
   if (m === "chase") placeCameraBehind();
 }
 let drag = null;
-renderer.domElement.addEventListener("pointerdown", e => { if (S.cam === "cockpit" || S.cam === "chase") drag = [e.clientX, e.clientY, ...S.look]; });
-addEventListener("pointerup", () => drag = null);
-addEventListener("pointermove", e => { if (drag) S.look = [drag[2] - (e.clientX - drag[0]) * 0.004, Math.max(-1.2, Math.min(1.2, drag[3] - (e.clientY - drag[1]) * 0.004))]; });
-addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); hud.resize(); });
+renderer.domElement.addEventListener("pointerdown", e => { if (S.cam === "cockpit" || S.cam === "chase") drag = [e.clientX, e.clientY, ...S.look, e.pointerId]; });
+for (const t of ["pointerup", "pointercancel"]) addEventListener(t, e => { if (drag && e.pointerId === drag[4]) drag = null; });
+addEventListener("pointermove", e => { if (drag && e.pointerId === drag[4]) S.look = [drag[2] - (e.clientX - drag[0]) * 0.004, Math.max(-1.2, Math.min(1.2, drag[3] - (e.clientY - drag[1]) * 0.004))]; });
+addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); hud.resize(); frameView(); });
 
 function downloadCsv() {
   const cols = ["t", "N", "E", "h_msl", "V", "alpha_deg", "beta_deg", "phi_deg", "theta_deg", "psi_deg", "p_dps", "q_dps", "r_dps", "nz", "de_deg", "da_deg", "dr_deg", "throttle", "thrust_N"];
@@ -411,7 +424,7 @@ function checkGround(c) {
 }
 function crash(why) {
   S.crashed = true;
-  flash("CRASH", why + ". Press R to reset on the runway or Y for a 3 nm final.", 1e6, "rgba(170,25,25,0.9)");
+  flash("CRASH", why + (hud.touch ? ". Open the menu and choose On the runway or 3 nm final." : ". Press R to reset on the runway or Y for a 3 nm final."), 1e6, "rgba(170,25,25,0.9)");
 }
 function touchdownReport(sink) {
   const aim = S.runway.aimPoint(S.end), loc = S.runway.local(S.x[0], S.x[1]), aimLoc = S.runway.local(aim.N, aim.E);
@@ -534,6 +547,7 @@ function frame(now) {
     $("tiles").classList.toggle("warn", ts.elevMissing > 0 || elevDown);
   }
   renderer.render(scene, camera);
+  if (hud.touch) drawTouch();
   // HUD
   const msg = S.message && performance.now() < S.msgUntil ? S.message : null;
   const aLim = design ? AC.alphaStall : 12 * D2R, linLimit = a.diag.alpha > aLim && !gnd.contacts.length;
@@ -549,7 +563,7 @@ function frame(now) {
     fma: apG ? { modes: ap.fma(), ap: S.apOn, fd: S.fdOn } : null,
     fd: apG && (S.fdOn || S.apOn) && ap.lat !== "ROLLOUT" ? { phi: ap.phi_cmd, theta: ap.vert === "PIT" ? ap.th_hold : ap.th_cmd } : null,
     apDisc: performance.now() - S.apDiscAt < 4000 ? (performance.now() - S.apDiscAt) % 500 < 330 : false,
-    message: msg ? msg.msg : (S.paused ? "PAUSED" : null), submessage: msg ? msg.sub : (S.paused ? "Press P to continue" : null),
+    message: msg ? msg.msg : (S.paused ? "PAUSED" : null), submessage: msg ? msg.sub : (S.paused ? (hud.touch ? "Tap Pause to continue" : "Press P to continue") : null),
     messageColor: msg ? msg.color : "rgba(20,60,110,0.85)",
     warning: linLimit ? design ? "STALL: push the nose down" : "α above 12°: outside the linear aero model's validity" : null,
   });
