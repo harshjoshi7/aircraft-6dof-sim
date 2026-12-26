@@ -1,7 +1,9 @@
 # Aircraft 6-DOF flight simulator (North American Navion)
 
-**[Live 3D Simulator](https://harshjoshi7.github.io/aircraft-6dof-sim/)** ·
-**[Telemetry Replay Viewer](https://harshjoshi7.github.io/aircraft-6dof-sim/replay.html)**
+> **This simulator is now part of [Wingwright](https://github.com/harshjoshi7/wingwright).** Design an aircraft there and fly it in the same project. New work happens in that repository, which also holds the full history of this one. Fly it at https://wingwrightaero.vercel.app/fly/.
+
+**[Live 3D Simulator](https://wingwrightaero.vercel.app/fly/)** ·
+**[Telemetry Replay Viewer](https://wingwrightaero.vercel.app/fly/replay.html)**
 
 A nonlinear six-degree-of-freedom flight simulator that you can **fly yourself in 3D** over real
 terrain, from real runways. The flight model is verified against exact solutions and an
@@ -48,9 +50,9 @@ opening the file directly:
 .venv\Scripts\python.exe -m http.server 8767 --bind 127.0.0.1 --directory web
 ```
 
-Then open http://127.0.0.1:8767 in Edge or Chrome. The live version is at
-https://harshjoshi7.github.io/aircraft-6dof-sim/ (the `gh-pages` branch, published from `web/` with
-`git subtree push --prefix web origin gh-pages`).
+Then open http://127.0.0.1:8767 in Edge or Chrome. The live version, with more
+aircraft and scenery, is part of Wingwright: https://wingwrightaero.vercel.app/fly/. The `gh-pages`
+branch of this repository only forwards the old address there.
 Internet access is needed for the map tiles and for Three.js (loaded from the jsDelivr CDN,
 pinned to version 0.170.0). Press `H` in the simulator for the controls; phones and tablets get an on-screen stick, throttle and rudder.
 
@@ -387,7 +389,7 @@ where the linear model stops being credible.
 
 ### Flying a Wingwright design
 
-[Wingwright](https://harshjoshi7.github.io/wingwright/) (my aircraft design app) has a *Fly this design* button that opens this simulator with the user's own aircraft. The aircraft is in the link (`#design=...`); `web/js/design.js` range-checks every number and refuses damaged or implausible links. Without a design the simulator is the Navion, unchanged.
+[Wingwright](https://wingwrightaero.vercel.app/) (my aircraft design app) has a *Fly this design* button that opens this simulator with the user's own aircraft. The aircraft is in the link (`#design=...`); `web/js/design.js` range-checks every number and refuses damaged or implausible links. Without a design the simulator is the Navion, unchanged.
 
 What a design brings: mass, inertias and all derivatives (Wingwright's textbook estimates), a drag polar, full-throttle thrust against speed and density from a blade-element propeller, wheel positions and dimensions for the 3D model. What is **assumed** here:
 
